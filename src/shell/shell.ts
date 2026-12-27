@@ -5,7 +5,7 @@ import type {
 
 /* ───────────── 共享类型 ───────────── */
 
-export type RouteId = "questions" | "cards" | "import" | "projects" | "diary" | "settings";
+export type RouteId = "study" | "questions" | "cards" | "import" | "projects" | "diary" | "settings";
 
 export interface Route {
   id: RouteId;
@@ -250,6 +250,7 @@ const svg = (d: string) => `<svg viewBox="0 0 24 24" width="20" height="20" fill
 
 export const ICONS = {
   questions: svg('<path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z"/><path d="M4 20.5A2.5 2.5 0 0 0 6.5 23H20v-5"/><path d="M9 8h7M9 12h5"/>'),
+  study: svg('<path d="M3 4h6l3 2 3-2h6v15h-6l-3 2-3-2H3zM12 6v15"/>'),
   cards: svg('<rect x="3" y="6" width="14" height="15" rx="2"/><path d="M7 3h12a2 2 0 0 1 2 2v12"/><path d="M7 12h6M7 16h4"/>'),
   import: svg('<path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/>'),
   projects: svg('<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M8 13h8"/>'),
@@ -269,8 +270,8 @@ export const ICONS = {
 /* ───────────── 外壳渲染 ───────────── */
 
 export const NAV_ITEMS: Array<{ id: RouteId; label: string; module?: "questions" | "projects" | "diary" }> = [
+  { id: "study", label: "学习", module: "questions" },
   { id: "questions", label: "题库", module: "questions" },
-  { id: "cards", label: "卡片", module: "questions" },
   { id: "import", label: "导入", module: "questions" },
   { id: "projects", label: "项目", module: "projects" },
   { id: "diary", label: "日记", module: "diary" },
@@ -278,7 +279,7 @@ export const NAV_ITEMS: Array<{ id: RouteId; label: string; module?: "questions"
 ];
 
 export function isRouteEnabled(ws: WorkspaceConfig, id: RouteId): boolean {
-  const item = NAV_ITEMS.find(x => x.id === id);
+  const item = NAV_ITEMS.find(x => x.id === (id === "cards" ? "study" : id));
   return !item?.module || ws.modules[item.module] !== false;
 }
 
@@ -290,7 +291,7 @@ export function renderShell(root: HTMLElement): void {
   root.innerHTML = `
   <div class="app-shell">
     <header class="topbar">
-      <a class="brand" href="#/questions" aria-label="OfferForge 首页">
+      <a class="brand" href="#/study" aria-label="OfferForge 首页">
         <img src="./icon.png" alt="" width="28" height="28"><span class="brand-name">Offer<b>Forge</b></span>
       </a>
       <span class="mode-badge" id="modeBadge"></span>

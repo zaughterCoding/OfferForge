@@ -1,4 +1,4 @@
-const VERSION = "offerforge-shell-v2";
+const VERSION = "offerforge-shell-v3";
 
 self.addEventListener("install", (event) => {
   event.waitUntil(self.skipWaiting());

@@ -455,7 +455,8 @@ export interface DiaryCategoryProposal {
 export interface ActivityEvent {
   date: DateStr;
   at: string;
-  type: "post" | "question" | "graded";
+  type: "post" | "question" | "graded" | "study";
+  study?: { score: number; variant: boolean; error: boolean; note: string; seconds: number; slot: string; skipped?: boolean };
   id?: string;
   title?: string;
   ids?: string[];

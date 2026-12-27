@@ -17,6 +17,7 @@ import {
   type AppContext, type AppState, type DataReason, type LibraryDocument, type ModuleInstance, type ModuleMount, type Route, type RouteId,
 } from "./shell/shell";
 import { mountQuestions } from "./modules/questions/index";
+import { mountStudy } from "./modules/study";
 import { mountCards } from "./modules/questions/cards";
 import { mountImporter } from "./modules/questions/importer";
 import { mountProjects } from "./modules/projects/index";
@@ -30,6 +31,7 @@ const BANNER_KEY = "offerforge.bannerDismissed";
 
 const MODULES: Record<RouteId, ModuleMount> = {
   questions: mountQuestions,
+  study: mountStudy,
   cards: mountCards,
   import: mountImporter,
   projects: mountProjects,
@@ -477,8 +479,8 @@ async function pushActivity(): Promise<void> {
         await adapter.writeText(path, text, "OfferForge: update activity", remote ? remote.sha : undefined);
       }
       if (adapter !== state.adapter) return;
-      state.activity = merged;
-      await idbSet(activityKey(), merged).catch(() => undefined);
+      state.activity = mergeActivityData(state.activity, merged);
+      await idbSet(activityKey(), state.activity).catch(() => undefined);
       return;
     } catch {
       if (attempt === 2) return;
@@ -492,7 +494,7 @@ function parseRoute(): Route {
   const raw = location.hash.replace(/^#\/?/, "");
   const [pathPart, query = ""] = raw.split("?");
   const [first = "", sub = ""] = pathPart.split("/");
-  const id = (first in MODULES ? first : "questions") as RouteId;
+  const id = (first in MODULES ? first : "study") as RouteId;
   return { id, sub: decodeURIComponent(sub), params: new URLSearchParams(query) };
 }
 
@@ -817,7 +819,7 @@ function bindShell(): void {
     }
   });
   window.addEventListener("hashchange", render);
-  window.addEventListener("online", () => { state.online = true; updateShell(ctx); void flushOps(); schedulePushDiary(); });
+  window.addEventListener("online", () => { state.online = true; updateShell(ctx); void flushOps(); schedulePushDiary(); schedulePushActivity(); });
   window.addEventListener("offline", () => { state.online = false; updateShell(ctx); });
   matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", () => applyTheme(state.settings));
   document.addEventListener("visibilitychange", () => {

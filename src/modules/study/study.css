@@ -1,0 +1,90 @@
+.sf{max-width:1160px;margin:12px auto;color:var(--text);font-size:var(--fs-md);line-height:1.6;--mint:#38cdb0}
+.sf *{box-sizing:border-box}
+.sf button,.sf a{font:inherit;background:none;border:0;color:var(--text-2);padding:7px 10px;cursor:pointer;text-decoration:none;border-radius:9px}
+.sf button:hover,.sf a:hover,.sf button.sel{background:var(--accent-soft);color:var(--accent)}
+.sf header,.sf-flex,.sf nav,.sf-legend,.sf-key,.sf-group,.sf-row,.sf-filter,.sf-grades{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.sf h1,.sf h2,.sf p{margin:0}
+.sf h1{font-size:1.95em;line-height:1.4;margin:5px 0}
+.sf small,.sf em,.sf-flex span,.sf p,.sf-key,.sf-group,.sf-log{font-size:var(--fs-sm);font-style:normal;color:var(--text-2)}
+.sf small{letter-spacing:1.4px;font:600 var(--fs-xs) var(--font-mono);color:var(--accent)}
+.sf h2{font-size:1.17em;font-weight:650}
+.sf-mode{display:flex;flex:none;padding:4px;background:var(--surface);border:1px solid var(--border);border-radius:12px;font-size:var(--fs-sm)}
+.sf nav{justify-content:flex-start;margin:15px 0 21px;gap:7px;font-size:var(--fs-sm)}
+.sf nav a{margin-left:auto}
+.sf-grid{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(320px,1fr);gap:20px}
+.sf-box,.sf-hero,.sf button.sf-box{display:block;background:var(--surface);padding:22px;border-radius:20px;border:1px solid var(--border);margin-bottom:18px;text-align:left;color:var(--text)}
+.sf-hero{display:grid;grid-template-columns:1fr auto;gap:12px;background:radial-gradient(ellipse at 95% 10%,#255c64,transparent 57%),linear-gradient(120deg,#13203b,#192c49);color:white;border-color:#37506b;padding:27px 30px;align-items:center}
+.sf-hero small{color:#83ead6}
+.sf-hero h2{font-size:1.65em;margin:11px 0 4px}
+.sf-hero p,.sf-legend{color:#c1cfe4}
+.sf button.primary{background:#68e4cd;color:#0c3040;font-weight:700;margin-top:18px;padding:10px 21px}
+.sf button.primary:hover{background:#9cf1dd}
+.sf-ring,.sf-ring div{border-radius:50%;display:flex;align-items:center;justify-content:center}
+.sf-ring{width:158px;height:158px;padding:12px;margin-right:8px}
+.sf-ring div{background:#1a3046;width:100%;height:100%;flex-direction:column;font-size:12px;color:#cad8ee}
+.sf-ring b{font-size:48px;line-height:1.15;color:white;letter-spacing:-2px}
+.sf-legend{grid-column:1/-1;border-top:1px solid #ffffff27;padding-top:15px;margin-top:6px;font-size:var(--fs-sm)}
+.sf i,.sf-dots button{display:inline-block;background:var(--border-strong);width:9px;height:9px;border-radius:3px;margin-right:7px}
+.sf .mid{background:#80aafa}.sf .good{background:#38cdb0}.sf .bad{background:#ffaf73}
+.sf .sf-row{width:100%;text-align:left;gap:16px;padding:15px 3px;border-radius:0;border-bottom:1px solid var(--border);font-size:var(--fs-sm)}
+.sf-row:last-child{border:none;padding-bottom:4px}
+.sf-num{padding:6px 9px;background:var(--surface-2);border-radius:9px;font-weight:700}
+.sf-copy{flex:1;min-width:0}
+.sf-copy b,.sf-copy em{display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.sf-copy b{font-size:var(--fs-md);color:var(--text);margin-bottom:3px}
+.sf .finished{opacity:.6}
+.sf-stats{display:flex;gap:10px;margin:17px 0;color:var(--text-2);font-size:var(--fs-sm)}
+.sf-stats div{flex:1}
+.sf-stats strong{display:block;font-size:1.82em;color:var(--text);line-height:1.4}
+.sf-dots{display:grid;grid-template-columns:repeat(19,1fr);gap:5px;margin:18px 0}
+.sf-dots button{aspect-ratio:1;width:100%;height:auto;padding:0;margin:0;max-height:26px}
+.sf-hidden{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+.sf-key{justify-content:flex-start;gap:5px;font-size:var(--fs-xs);flex-wrap:wrap}
+.sf-key i{margin:0 0 0 5px}
+.sf details{border-top:1px solid var(--border);padding-top:13px;margin-top:18px;font-size:var(--fs-sm)}
+.sf summary{cursor:pointer;color:var(--text-2)}
+.sf details p,.sf aside p,.sf-log p{margin-top:9px}
+.sf .sf-group{width:100%;padding:9px 0;font-size:var(--fs-sm)}
+.sf-track{height:5px;flex:1;border-radius:4px;background:var(--surface-3);overflow:hidden}
+.sf-track i{display:block;background:var(--mint);height:100%}
+.sf-filter{justify-content:flex-start;flex-wrap:wrap;margin-bottom:18px;gap:3px;font-size:var(--fs-sm)}
+.sf-atlas{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+.sf-atlas button.sf-box{margin:0;display:flex;flex-direction:column;align-items:flex-start;gap:9px}
+.sf-atlas button:hover{border-color:var(--accent)}
+.sf-atlas em{margin-top:auto}
+.sf-practice{max-width:820px;margin:20px auto;padding:32px;overflow-wrap:anywhere}
+.sf-practice h1{font-size:1.55em;margin:12px 0 20px}
+.sf-practice .sf-flex{margin-bottom:24px}
+.sf-content{overflow:auto;max-height:48vh;padding:12px;background:var(--surface-2);margin:12px 0}
+.sf-content p{font-size:var(--fs-md);color:var(--text)}
+.sf textarea{width:100%;font:inherit;margin:18px 0 9px;padding:12px;border:1px solid var(--border-strong);border-radius:9px;background:var(--bg);color:var(--text)}
+.sf-grades{display:grid;grid-template-columns:repeat(4,1fr);margin-top:16px}
+.sf-grades button{background:var(--accent-soft);min-height:44px;color:var(--accent)}
+.sf-log{border-top:1px solid var(--border);padding:16px 0;margin-top:12px;overflow-wrap:anywhere}
+@media(max-width:950px){.sf-grid{grid-template-columns:1fr}.sf-atlas{grid-template-columns:1fr 1fr}}
+@media(max-width:610px){
+.view-study{padding:10px 13px 28px}
+.sf{margin:5px auto}
+.sf h1{font-size:1.55em}
+.sf small{font-size:10px;letter-spacing:.75px}
+.sf-mode button{font-size:12px;padding:6px}
+.sf nav{gap:0;font-size:12px;justify-content:space-between;margin:10px 0 16px;flex-wrap:wrap}
+.sf nav a,.sf nav button{padding:7px 5px;margin:0}
+.sf-box,.sf-hero,.sf button.sf-box{padding:16px;margin-bottom:13px;border-radius:16px}
+.sf-grid{display:block}
+.sf-hero{gap:6px;padding:19px 16px}
+.sf-hero h2{font-size:clamp(16px,4.7vw,21px);margin-top:7px}
+.sf-hero p,.sf-legend,.sf-flex span,.sf-copy em{font-size:12px}
+.sf-legend{gap:3px;padding-top:12px;margin-top:10px}
+.sf-ring{width:26vw;height:26vw;margin:0;padding:8px}
+.sf-ring b{font-size:32px}
+.sf-ring div{font-size:10px}
+.sf button.primary{padding:9px 15px;margin-top:13px}
+.sf .sf-row{gap:9px;padding:13px 0}
+.sf-num{font-size:12px;padding:6px}
+.sf .sf-flex button{padding:5px 0;font-size:13px}
+.sf-atlas{grid-template-columns:1fr;gap:0}
+.sf-grades{grid-template-columns:1fr 1fr}
+.sf-dots{gap:4px}
+.sf textarea{font-size:16px}
+}
