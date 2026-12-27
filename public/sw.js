@@ -1,7 +1,8 @@
-const VERSION = "offerforge-shell-v3";
+const VERSION = "offerforge-shell-v4";
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(self.skipWaiting());
+  // 首次打开就把页面和它引用的脚本、样式存好，否则要第二次访问之后才能离线打开
+  event.waitUntil(precache().catch(() => undefined).then(() => self.skipWaiting()));
 });
 
 self.addEventListener("activate", (event) => {
@@ -25,6 +26,16 @@ self.addEventListener("fetch", (event) => {
   const isStatic = /\.(png|jpe?g|svg|ico|webp|woff2?)$/i.test(url.pathname);
   event.respondWith(isStatic ? cacheFirst(req) : networkFirst(req));
 });
+
+async function precache() {
+  const cache = await caches.open(VERSION);
+  const res = await fetch("./", { cache: "no-store" });
+  if (!res.ok) return;
+  const html = await res.clone().text();
+  await cache.put("./", res);
+  const assets = [...html.matchAll(/(?:src|href)="(\.\/[^"]+)"/g)].map((m) => m[1]);
+  await Promise.all(assets.map((path) => cache.add(path).catch(() => undefined)));
+}
 
 async function networkFirst(req) {
   const cache = await caches.open(VERSION);

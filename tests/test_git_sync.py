@@ -11,13 +11,13 @@ import threading
 import time
 import unittest
 from http.client import HTTPConnection
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import Mock, patch
 from urllib.parse import urlencode
 
 import server
-from git_sync import GitSyncManager, check_app_update, merge_knowledge_reviews
+from git_sync import GitSyncManager, check_app_update, merge_activity_json, merge_knowledge_reviews
 
 
 KNOWLEDGE = "真题-按知识点.md"
@@ -409,6 +409,54 @@ class GitSyncTests(unittest.TestCase):
         self.assertIn("- 答案：desktop answer\r\n", final_md)
         self.assertIn("- 复习：2026-12-07 2/2\r\n", final_md)
         self.assertIn('<a id="new"></a>', final_md)
+
+    def test_second_instance_leaves_git_to_the_running_original(self):
+        calls = []
+
+        class Original(BaseHTTPRequestHandler):
+            def reply(self, data):
+                body = json.dumps(data).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                self.reply({"app": "OfferForge", "pid": -1})
+
+            def do_POST(self):
+                calls.append((self.path, self.headers.get("X-OfferLib")))
+                self.reply({"ok": True, "pushed": True, "message": "已推送笔记更新"})
+
+            def log_message(self, *args):
+                pass
+
+        original = ThreadingHTTPServer(("127.0.0.1", 0), Original)
+        thread = threading.Thread(target=original.serve_forever, daemon=True)
+        thread.start()
+        manager = self.manager(peerPort=original.server_address[1], pullOnStart=False, watchScope="repo", watchGlobs=["**/*"])
+        head = git(self.desktop, "rev-parse", "HEAD")
+        manager.start()
+        event = {"date": "2026-12-26", "at": "2026-12-26T10:00:00Z", "type": "study", "id": "TS-06",
+                 "study": {"score": 2, "slot": "new", "undone": False}}
+        write(self.desktop / "activity.json", json.dumps({"since": "", "events": [event]}))
+        self.assertTrue(manager.sync_push()["pushed"])
+        self.assertEqual(calls, [("/api/sync/push", "1")])
+        time.sleep(0.8)
+        self.assertEqual(git(self.desktop, "rev-parse", "HEAD"), head)  # 原版在跑：不提交
+
+        original.shutdown()
+        original.server_close()
+        self.wait_for(lambda: git(self.remote, "rev-parse", "HEAD") != head, timeout=25)  # 原版退出：自动接手
+        self.assertIn("TS-06", git(self.remote, "show", "HEAD:activity.json"))
+
+    def test_activity_merge_keeps_study_results_plans_and_undo(self):
+        study = {"date": "2026-12-26", "at": "1", "type": "study", "id": "a", "study": {"score": 3}}
+        undo = dict(study, at="2", study={"score": 3, "undone": True})
+        plan = {"date": "2026-12-26", "at": "1", "type": "plan", "id": "daily", "plan": {"new": "a"}}
+        for left, right in (([study, plan], [undo]), ([undo], [plan, study])):
+            merged = json.loads(merge_activity_json(json.dumps({"events": left}), json.dumps({"events": right})))["events"]
+            self.assertCountEqual(merged, [undo, plan])
 
 class WorkspaceTests(unittest.TestCase):
     def setUp(self):

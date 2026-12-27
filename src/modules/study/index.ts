@@ -1,204 +1,503 @@
-import { addDays, render, todayStr, idbGet, idbSet, type ActivityEvent } from "../../core";
-import { esc, type ModuleMount } from "../../shell/shell";
-import { daily, evidence, pool, keyOf, isProject, type Topic, type Plan } from "./plan";
+import { addDays, daysBetween, render, todayStr, idbGet, idbSet, type ActivityEvent, type GradeResult } from "../../core";
+import { confirmDialog, debounce, errText, esc, ICONS, llmOrToast, type ModuleMount } from "../../shell/shell";
+import { startBrowserSpeech, startCompanionAsr, type Recorder } from "../questions/cards";
+import {
+  attempts, CAUSES, daily, evidence, GAP, INITIAL, isProject, keyOf, nextVariant, pool, readiness, snapshot, STATE_LABEL, summarize, trend,
+  type Plan, type Slot, type State, type Topic,
+} from "./plan";
+import { explain, gradeAnswer, gradingPoints, makeVariant, suggest } from "./ai";
+import { trendChart, weekBars } from "./chart";
 import "./study.css";
 
-const button=(id:string,text:string,cls="")=>`<button type="button" class="${cls}" data-action="${esc(id)}">${text}</button>`;
-const time=(s:number)=> Math.floor(s/60)+":"+String(s%60).padStart(2,"0");
-const colors=["#38cdb0","#80aafa","#b59aff","#ffbd76"];
-const blank:Plan={name:"项目",topics:[]};
-export const mountStudy: ModuleMount = (root,ctx) => {
- let plan=blank, loaded="", stopped=false, revision=0, page="today",filter="全部",status="";
- let busy=false, active:Topic|undefined, slot="", start=0, reveal=false, content="", variant=false, saving=false;
- const scoped=()=> "offerforge.plan."+ctx.storageScope();
- const state=ctx.state;
- const log=()=>state.activity?.events.filter(e=>e.type==="study")||[];
- const topics=()=>pool(plan,state.reviewLib.questions);
- const info=(t:Topic)=>evidence(t,log(),todayStr());
- const tasks=()=>daily(topics(),log(),todayStr(),busy);
- const qs=()=>new Map(state.reviewLib.questions.map(q=>[keyOf(q),q]));
- const question=(t:Topic)=>t.card || (isProject(t)?qs().get(t.id):undefined);
- const nav=(id:string)=>{page=id; active=undefined; slot=""; filter="全部";draw();top()};
- const top=()=>{document.getElementById("appMain")?.scrollTo(0,0);window.scrollTo(0,0)};
- async function load(){
-   const key=scoped(), adapter=state.adapter, rev=++revision;
-   let next:Plan|undefined;
-   status="";
-   try{
-     const raw=await adapter.readText("meta/study-plan.json");
-     if(raw?.text) {
-       next=JSON.parse(raw.text);
-       if(!next?.topics?.every(t=>typeof t.id==="string" && typeof t.title==="string" && Array.isArray(t.links))) throw Error();
-       await idbSet(key,next).catch(()=>{});
-     } else { next=blank; await idbSet(key,blank).catch(()=>{}); }
-   }catch{
-     next=await idbGet<Plan>(key).catch(()=>undefined);
-     if(rev===revision) status=next?"离线使用已缓存的学习地图":"学习地图读取失败，暂用题库";
-   }
-   if(stopped || rev!==revision || key!==scoped())return;
-   plan=next||blank;loaded=key;
-   busy=localStorage.getItem(key+".busy."+todayStr())==="1";
-   if(!slot)draw();
- }
- const head=()=>`<header><div><small>OFFERFORGE　 /　 ${todayStr().replaceAll("-",".")}</small><h1>${page==="today"?"今日学习":page==="project"?esc(plan.name)+" · 项目地图":page==="basic"?"八股地图":"学习记录"}</h1></div>
- <div class="sf-mode">${button("normal","45 分钟",busy?"":"sel")}${button("busy","20 分钟",busy?"sel":"")}</div></header>
- <nav>${[["today","今日计划"],["project","项目掌握度"],["basic","后端八股"],["history","记录"]].map(([k,v])=>button(k,v,page===k?"sel":"")).join("")}<a href="#/cards">原卡片 ↗</a></nav>${status?esc(status):""}`;
- function metrics(ts:Topic[]){
-   const p=ts.filter(t=>t.rank==="P0");
-   const verified=p.filter(t=>info(t).verified).length;
-   const seen=ts.filter(t=>info(t).last || t.initial).length;
-   const weak=ts.filter(t=>info(t).weak).length;
-   const groups=[...new Set(ts.map(t=>t.group))];
-   return {verified,total:p.length,seen,weak,groups};
- }
- function map(ts:Topic[],mini=false){
-   const {verified,total,seen,weak,groups}=metrics(ts);
-   if(!ts.length)return '<p>尚未配置分支地图，可先使用原卡片。</p>';
-   return `<section class="sf-box"><div class="sf-flex"><h2>${mini?esc(plan.name)+" · 掌握度":"核心分支验证"}</h2>${mini?button("project","查看地图 →"):""}</div>
-    <div class="sf-stats">${[[verified+"/"+total,"P0 已验证"],[seen+"/"+ts.length,"已测分支"],[weak,"待补强"]].map(([v,l])=>`<div><strong>${v}</strong>${l}</div>`).join("")}</div>
-    <div class="sf-dots">${ts.map(t=>button("go:"+t.id,`<span class="sf-hidden">${esc(t.id)}</span>`,tone(t))).join("")}</div>
-    <div class="sf-key"><i></i>未测<i class="mid"></i>已测<i class="bad"></i>待补强<i class="good"></i>已验证</div>
-    <details><summary>${groups.length} 个主题 · 验证标准</summary><p>初诊只参与选题。首次闭卷 ≥ 2 分，间隔至少 7 天，独立回答变体得 3 分且无关键错误，才计入验证。答错后重新计时。未测不等于不会。</p></details></section>`;
- }
- function tone(t:Topic){
-   const a=info(t);
-   return a.verified?"good":a.weak?"bad":a.last||t.initial?"mid":"";
- }
- function dashboard(){
-   const slots=tasks(),done=slots.filter(x=>x.done).length, next=slots.find(x=>!x.done);
-   const p=plan.topics.filter(isProject),b=plan.topics.filter(t=>t.path);
-   const mins=busy?20:45;
-   const spent=log().filter(e=>e.date===todayStr()).reduce((n,e)=>n+(e.study?.seconds||0),0);
-   const segments=busy?[8,5,7]:[15,10,15,5];
-   let offset=0;
-   const arcs=segments.map((n,i)=>{const a=offset;offset+=n;return colors[i]+" "+(a*360/mins+1)+"deg "+(offset*360/mins-1)+"deg"}).join(",");
-   return `<div class="sf-grid"><div><section class="sf-hero">
-   <div><small>DAILY PLAN　/　${busy?"轻量模式":"标准模式"}</small><h2>${spent>=mins*60?"今天到这里就好":next?"先学新知，再练薄弱点":"今日计划已结束"}</h2>
-   <p>已完成 ${done} / ${slots.length} 项　·　已用 ${time(spent)}</p>
-   ${next&&spent<mins*60?button("slot:"+next.slot,(done?"继续学习":"开始学习")+"　→","primary"):button("history","查看记录 →","primary")}</div>
-   <div class="sf-ring" style="background:conic-gradient(${arcs})"><div><b>${mins}</b>分钟预算</div></div>
-   <div class="sf-legend">${segments.map((n,i)=>`<span><i style="background:${colors[i]}"></i>${["新学","回忆","项目","纠错"][i]} ${n}′</span>`).join("")}</div></section>
-   <section class="sf-box"><div class="sf-flex"><h2>学习清单</h2><span>到点即停 · 不累积欠题</span></div>
-   ${slots.map(({topic:t,slot:k,minutes,label,done:d},i)=>{
-    const title=t?(t.path?t.group+" · "+t.title.split(/[，；。]/)[0]:isProject(t)?t.group+" · "+t.id:t.title):"记下今天漏掉的一条因果关系";
-    const desc=t?(isProject(t)?t.title: t.path?t.title: t.group+" · 闭卷回忆"):"回看错因，写下下次判断的依据";
-    return button(d?"history":"slot:"+k,`<span class="sf-num" style="color:${colors[["新学","回忆","项目","纠错"].indexOf(label)]}">${d?d.study?.skipped?"跳过":"✓":label}</span><span class="sf-copy"><b>${esc(title)}</b><em>${esc(desc)}</em></span><span>${minutes}′　›</span>`,"sf-row"+(d?" finished":""))
-   }).join("")}</section></div>
-   <aside>${map(p,true)}
-   <section class="sf-box"><div class="sf-flex"><h2>后端八股</h2>${button("basic","全部 "+b.length+" 项 →")}</div>
-   ${metrics(b).groups.map(g=>{const ts=b.filter(t=>t.group===g),n=ts.filter(t=>info(t).last).length;return button("group:"+g,`<span>${esc(g)}</span><span class="sf-track"><i style="width:${100*n/ts.length}%"></i></span>${n}/${ts.length}`,"sf-group")}).join("")}
-   <p>按学习记录统计，历史笔记保留。</p></section></aside></div>`;
- }
+type Page = "today" | "project" | "mastery" | "basic" | "report" | "topic" | "mock";
+const TABS: Array<[Page, string]> = [["today", "今日"], ["project", "项目地图"], ["mastery", "掌握度"], ["basic", "八股"], ["report", "周报"]];
+const GRADES = ["不会", "需提示", "独立说清", "独立迁移"];
+const STATES: State[] = ["verified", "pending", "weak", "diagnosed", "untested"];
+const blank: Plan = { name: "项目", topics: [] };
 
- function atlas(){
-   const ts=plan.topics.filter(t=>page==="project"?isProject(t):!!t.path);
-   return map(ts)+`<div class="sf-filter">${["全部","待补强","未测",...metrics(ts).groups].map(g=>button("filter:"+g,esc(g),filter===g?"sel":"")).join("")}</div><div class="sf-atlas">${ts.filter(t=>filter==="全部"||filter===t.group||filter==="待补强"&&tone(t)==="bad"||filter==="未测"&&!tone(t)).map(t=>{
-     const a=info(t);
-     return button("go:"+t.id,`<small><i class="${tone(t)}"></i>${esc(t.rank+"　"+t.id)}</small><h2>${esc(t.group)}</h2><p>${esc(t.title)}</p><em>${a.last?"最近 "+a.last.date+" · "+a.last.study!.score+" 分":t.initial?"口试初诊 · "+(a.weak?"待补强":"待验证"):"还未测过"}　→</em>`,"sf-box")
-   }).join("")||"<p>当前筛选下没有分支。</p>"}</div>`;
- }
- function history(){
-   const data=log().slice().reverse(),week=data.filter(e=>e.date<=todayStr()&&e.date>=addDays(todayStr(),-6));
-   const names=new Map(topics().map(t=>[t.id,t]));
-   const touched=new Set(week.filter(e=>!e.study?.skipped).map(e=>names.get(e.id!)?.group).filter(Boolean));
-   const retests=week.filter(e=>e.study?.variant&&!e.study.skipped);
-   return `<section class="sf-box"><h2>近 7 天</h2><div class="sf-stats"><div><strong>${time(week.reduce((n,e)=>n+(e.study?.seconds||0),0))}</strong>用时（分 : 秒）</div><div><strong>${touched.size}</strong>触达主题</div><div><strong>${retests.length?retests.filter(e=>e.study?.score===3&&!e.study.error).length+"/"+retests.length:"待测"}</strong>变体通过</div></div>
-   <p>新学 ${week.filter(e=>e.study?.slot==="new"&&!e.study.skipped).length} 项 · 同日同分支保留最近一次评分</p></section>
-   <section class="sf-box"><h2>练习与纠错</h2>${data.map(e=>`<div class="sf-log"><b>${esc(names.get(e.id!)?.group||"纠错")}　${esc(e.title||"")}</b><p>${e.date} · ${e.study?.skipped?"已跳过":e.study?.slot==="reflect"?"已复盘":e.study?.score+" 分"} · ${time(e.study?.seconds||0)}　${esc(e.study?.note||"")}</p></div>`).join("")||"<p>练习结束后，这里会留下你的评分和纠错笔记。</p>"}</section>`
- }
- async function open(t:Topic|undefined,k:string){
-   if(!t && k!=="reflect")return;
-   if(t && log().some(e=>e.id===t.id&&e.date===todayStr()&&!e.study?.skipped)){
-     ctx.toast("今天已测过这个分支，记录里可以查看");return;
-   }
-   active=t;slot=k;start=Date.now();reveal=false;content="";
-   variant=t?info(t).variant:false;
-   draw();top();
- }
- async function answer(t:Topic){
-   reveal=true;
-   if(t.path){
-     content="读取笔记中…";draw();
-     try{
-       const doc=await ctx.openLibraryFile(t.path);
-       if(active!==t)return;
-       const section=doc?.text.split(/^### /m).find(s=>s.startsWith(t.id+" "))?.split(/^## /m)[0];
-       content=section?render(section):"没有找到该段笔记，请在题库检查对应编号。";
-     }catch{content="笔记暂时不可用，请检查连接后重试。"}
-   }else{
-     const bank=qs(),q=question(t);
-     content=`<p>${esc(t.title)}</p>`+(q?render(q.points.join("\n\n")+"\n\n"+q.answer):"");
-     for(const id of [...t.follow||[],...t.merged||[]]){
-       const item=bank.get(id);
-       if(item)content+=`<details><summary>${t.merged?.includes(id)?"关联考点":"按需追问"} · ${esc(item.title)}</summary>${render(item.answer||item.points.join("\n\n"))}</details>`;
-     }
-   }
-   if(active===t) draw();
- }
- function practice(){
-   const t=active, q=t&&question(t), minutes=tasks().find(x=>x.slot===slot)?.minutes;
-   const prompt=t?(variant?(t.variant||q?.variants[0]||"用一个与上次不同的故障或反例来解释："+t.title):q?.title||t.title):"今天有哪些地方答对了结论，却漏掉了原因？";
-   const mistakes=log().filter(e=>e.date===todayStr() && e.study?.note);
-   const repeated=t&&info(t).history.slice(-2).filter(e=>e.study!.score<2).length===2;
-   return `<section class="sf-box sf-practice"><div class="sf-flex">${button("back","← 返回")}<span id="sf-clock" data-min="${minutes||0}"></span></div>
-    <small>${t?esc(t.group)+"　/　"+esc(t.id)+"　·　"+(variant?"变体复测":"闭卷口述"):"今日复盘"}</small><h1>${esc(prompt)}</h1>
-    ${t&&!reveal?`<p>${repeated?"连续两次卡住。读完短讲解，合上笔记后再举一个反例。":"先口述思路、关键约束和一个反例，再展开核对。"}</p>${button("answer",t.path?"查看原笔记":"核对得分点","primary")} ${button("skip","暂时跳过")}`:""}
-    ${!t?mistakes.map(e=>`<p>${esc(e.study!.note)}</p>`).join(""):""}
-    ${reveal?`<details open><summary>${t?.path?"原笔记":"答案与追问"} · 点击收起</summary><div class="md sf-content">${content}</div></details>`:""}
-    ${reveal||!t?`<textarea id="sf-note" rows="3" placeholder="记一条遗漏的因果关系或反例"></textarea>
-    ${t?`<label><input type="checkbox" id="sf-error"> 仍有关键错误</label><p>看过提示才答出，最高记 1 分。</p><div class="sf-grades">${["不会","需提示","独立说清","独立迁移"].map((v,i)=>button("score:"+i,i+" · "+v)).join("")}</div>`:button("score:0","保存复盘","primary")}`:""}
-   </section>`
- }
- function draw(){
-   if(stopped)return;
-   root.innerHTML=`<div class="sf">${slot?practice():!loaded?"正在整理学习计划…":head()+(page==="today"?dashboard():page==="history"?history():atlas())}</div>`;
-   clock();
- }
- function clock(){
-   const el=root.querySelector<HTMLElement>("#sf-clock");if(!el)return;
-   const s=Math.floor((Date.now()-start)/1000),max=Number(el.dataset.min)*60;
-   el.textContent=time(s)+(max?s>=max?" · 已到预算，可结束":" / "+time(max):"");
- }
- async function save(score:number){
-   if(saving)return;
-   const t=active;
-   const note=root.querySelector<HTMLTextAreaElement>("#sf-note")?.value.trim()||"";
-   if(!t&&!note){ctx.toast("先写下一条复盘","warn");return}
-   const error=!!root.querySelector<HTMLInputElement>("#sf-error")?.checked;
-   const prior=log().find(e=>e.date===todayStr()&&e.id===t?.id);
-   saving=true;
-   try{
-     await ctx.recordActivity([{type:"study",id:t?.id||"reflection",date:todayStr(),at:new Date().toISOString(),
-       title:t?.title||"今日复盘",study:{score,variant,error,note,skipped:score<0,slot:prior?.study?.slot||slot,
-       seconds:(prior?.study?.seconds||0)+Math.floor((Date.now()-start)/1000)}}]);
-     nav(page);ctx.toast(score<0?"已跳过，不计入验证":"已记录");
-   } finally{saving=false}
- }
- root.onclick=e=>{
-   const act=(e.target as Element).closest<HTMLElement>("[data-action]")?.dataset.action;
-   if(!act||saving)return;
-   const val=act.slice(act.indexOf(":")+1);
-   if(act==="busy"||act==="normal"){
-     busy=act==="busy";localStorage.setItem(scoped()+".busy."+todayStr(),busy?"1":"");draw();
-   }else if(act.startsWith("filter:")){filter=val;draw()}
-   else if(act.startsWith("group:")){page="basic";filter=val;draw();top()}
-   else if(act.startsWith("slot:"))void open(tasks().find(x=>x.slot===val)?.topic,val);
-   else if(act.startsWith("go:"))void open(topics().find(t=>t.id===val),tasks().find(x=>x.topic?.id===val)?.slot||"extra");
-   else if(act==="answer"&&active)void answer(active);
-   else if(act==="skip")void save(-1);
-   else if(act.startsWith("score:"))void save(Number(val));
-   else nav(act==="back"?page:act);
- };
- let day=todayStr();
- const tick=setInterval(()=>{
-   if(day!==todayStr()&&!slot){day=todayStr();busy=false;draw()}
-   clock()
- },1000);
- const unsubscribe=ctx.subscribe(reason=>{
-   if(loaded && loaded!==scoped()){loaded="";active=undefined;slot="";plan=blank;draw()}
-   if(reason==="all"&&!state.loading)void load();
-   else if(!slot&&["activity","library"].includes(reason))draw();
- });
- draw();if(!state.loading)void load();
- return {destroy(){stopped=true;unsubscribe();clearInterval(tick);root.onclick=null}};
+interface Practice {
+  topic?: Topic; slot: string; minutes: number; start: number; variant: boolean; prompt: string;
+  phase: "ask" | "review"; hinted: boolean; content: string; lesson: string;
+  answer: string; note: string; cause: string; error: boolean; grade?: GradeResult; working: string;
+}
+
+const btn = (action: string, text: string, cls = "", attrs = "") =>
+  `<button type="button" class="${cls}" data-action="${esc(action)}" ${attrs}>${text}</button>`;
+const clockText = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+const minutesOf = (events: readonly ActivityEvent[]) => Math.round(events.reduce((n, e) => n + (e.study?.seconds || 0), 0) / 60);
+const dot = (state: State) => `<i class="sf-dot ${state}"></i>`;
+const stat = (value: unknown, label: string, hint = "") => `<div><strong>${esc(value)}</strong><span>${esc(label)}</span>${hint ? `<em>${esc(hint)}</em>` : ""}</div>`;
+const brief = (text: string) => text.split(/[；。]/)[0];
+
+export const mountStudy: ModuleMount = (root, ctx) => {
+  const state = ctx.state;
+  let plan = blank, loaded = "", stopped = false, revision = 0, status = "";
+  let page: Page = "today", back: Page = "today", filter = "", busy = false, days = 14, week = 0;
+  let detail = "", practice: Practice | undefined, saving = false, recorder: Recorder | undefined;
+  let mockScores = new Map<string, number>(), mockMinutes = "";
+  let today = todayStr(), refreshed = Date.now();
+
+  const scoped = () => "offerforge.plan." + ctx.storageScope();
+  const all = () => state.activity?.events ?? [];
+  const log = () => all().filter(e => e.type === "study" && e.study && !e.study.undone && e.study.slot !== "initial");
+  const topics = () => pool(plan, state.reviewLib.questions);
+  const info = (t: Topic) => evidence(t, all(), today);
+  const tasks = () => daily(topics(), all(), today, busy);
+  const projects = () => plan.topics.filter(isProject);
+  const notes = () => plan.topics.filter(t => t.path);
+  const bank = () => new Map(state.reviewLib.questions.map(q => [keyOf(q), q]));
+  const question = (t: Topic) => t.card || (isProject(t) ? bank().get(t.id) : undefined);
+  const doneToday = (t: Topic) => log().find(e => e.id === t.id && e.date === today && !e.study!.skipped);
+  const top = () => { document.getElementById("appMain")?.scrollTo(0, 0); window.scrollTo(0, 0); };
+  const go = (next: Page) => { page = next; draw(); top(); };
+
+  // 看过答案又退出重进，仍按“看过提示”处理
+  const revealedKey = () => `${scoped()}.revealed`;
+  const revealed = (): string[] => {
+    try { const v = JSON.parse(localStorage.getItem(revealedKey()) || "{}"); return v.date === today ? v.ids : []; } catch { return []; }
+  };
+  const markRevealed = (id: string) => {
+    try { localStorage.setItem(revealedKey(), JSON.stringify({ date: today, ids: [...new Set([...revealed(), id])] })); } catch { /* 隐私模式 */ }
+  };
+
+  async function load() {
+    const key = scoped(), adapter = state.adapter, rev = ++revision;
+    let next: Plan | undefined, message = "";
+    try {
+      const raw = await adapter.readText("meta/study-plan.json");
+      next = raw?.text ? JSON.parse(raw.text.replace(/^\uFEFF/, "")) as Plan : blank;
+      if (!Array.isArray(next.topics) || !next.topics.every(t => typeof t.id === "string" && typeof t.title === "string" && Array.isArray(t.links))) throw new Error("格式不对");
+      await idbSet(key, next).catch(() => undefined);
+    } catch {
+      next = await idbGet<Plan>(key).catch(() => undefined);
+      message = next ? "离线中，正在使用上次缓存的学习地图" : "学习地图读取失败，暂时只从题库选题";
+    }
+    if (stopped || rev !== revision || key !== scoped()) return;
+    plan = next || blank;
+    loaded = key;
+    status = message;
+    try { busy = localStorage.getItem(`${key}.busy`) === today; } catch { busy = false; }
+    if (!practice) draw();
+  }
+
+  /* ───────── 公共片段 ───────── */
+
+  const head = (title: string, extra = "") => `<header class="sf-head"><div><small>${today.replaceAll("-", ".")}</small><h1>${esc(title)}</h1></div>${extra}</header>
+    <nav class="sf-tabs">${TABS.map(([k, v]) => btn("page:" + k, v, page === k ? "sel" : "", page === k ? 'aria-current="page"' : "")).join("")}</nav>
+    ${status ? `<p class="sf-note">${esc(status)}</p>` : ""}`;
+  const legend = () => `<div class="sf-key">${STATES.map(s => `<span>${dot(s)}${STATE_LABEL[s]}</span>`).join("")}</div>`;
+  const bar = (ts: Topic[]) => {
+    const n = (s: State) => ts.filter(t => info(t).state === s).length;
+    return `<div class="sf-bar" role="img" aria-label="${STATES.map(s => STATE_LABEL[s] + n(s)).join("，")}">${STATES.map(s => n(s) ? `<i class="${s}" style="flex:${n(s)}"></i>` : "").join("")}</div>`;
+  };
+  const connect = () => state.adapter.mode !== "demo" || !loaded ? "" : `<section class="sf-box sf-connect"><h2>连接你的私有知识库</h2>
+    <p>现在显示的是演示数据。新旧两个网址各自保存设置，所以第一次打开新版要重新填一次。</p>
+    <ol><li>在 GitHub 新建 Fine-grained token，只勾选你的笔记仓库，权限选 Contents：Read and write。</li>
+    <li>打开设置，存储模式选「GitHub 私有仓库」，填仓库名和 token，勾选「在本机记住令牌」，再点测试连接。</li>
+    <li>保存后回到这里，看到项目名称和今日任务就连上了。</li></ol><a class="btn primary" href="#/settings">去设置</a></section>`;
+
+  /* ───────── 今日 ───────── */
+
+  const taskName = (s: Slot) => !s.topic ? "记下今天漏掉的一条因果" : s.topic.card ? s.topic.title : isProject(s.topic) ? s.topic.title : brief(s.topic.title);
+  function reason(s: Slot): string {
+    const t = s.topic;
+    if (!t) return "只写一句，下次据此判断";
+    const a = info(t), where = t.group;
+    if (s.done) return where;
+    if (a.fails > 1) return `${where} · 连续 ${a.fails} 次没过，先看讲解`;
+    if (a.variant) return `${where} · 该做变体复测了`;
+    if (a.weak) return `${where} · ${a.last ? "上次没说清" : "口试初诊薄弱"}`;
+    if (s.slot === "new") return `${where} · 还没学过`;
+    return `${where} · ${a.last ? "到期回忆" : t.card ? "旧题抽查" : a.initial === null ? "从未测过" : "初诊待核实"}`;
+  }
+  function todayPage(): string {
+    const slots = tasks(), done = slots.filter(s => s.done).length, next = slots.find(s => !s.done);
+    const budget = busy ? 20 : 45, spentEvents = log().filter(e => e.date === today);
+    const spent = minutesOf(spentEvents), over = spent >= budget;
+    const p = summarize(projects(), all(), today), b = summarize(notes(), all(), today);
+    const title = !next ? "今天的计划完成了" : over ? "时间到了，今天到这里" : done ? "继续下一项" : next.slot === "new" ? "从新知识开始" : "开始今天的练习";
+    const note = !next || over ? "没做完的不会累积到明天。" : `${taskName(next)}`;
+    return `${head("今日学习", `<div class="sf-seg" role="group" aria-label="今日时长">${btn("mode:std", "45 分钟", busy ? "" : "sel")}${btn("mode:busy", "20 分钟", busy ? "sel" : "")}</div>`)}
+    ${connect()}
+    <div class="sf-grid"><div>
+      <section class="sf-hero"><div><h2>${title}</h2><p>${esc(note)}</p></div>
+        <div class="sf-count"><strong>${spent}</strong><span>/ ${budget} 分钟</span></div>
+        <div class="sf-budget" aria-hidden="true">${slots.map(s => `<i class="${s.done ? "done" : s === next ? "next" : ""}" style="flex:${s.minutes}"></i>`).join("")}</div>
+        ${next && !over ? btn("slot:" + next.slot, done ? "继续" : "开始", "btn primary") : btn("page:report", "看本周记录", "btn")}
+        ${next && over ? btn("slot:" + next.slot, "还想再做一项", "btn ghost") : ""}</section>
+      <section class="sf-box"><div class="sf-flex"><h2>今日清单</h2><span>${done} / ${slots.length}</span></div>
+        <div class="sf-list">${slots.map(s => btn(s.done ? (s.topic ? "topic:" + s.topic.id : "page:report") : "slot:" + s.slot,
+          `<span class="sf-tag ${s.done ? "done" : ""}">${s.done ? s.done.study!.skipped ? "跳过" : "完成" : s.label}</span>
+           <span class="sf-copy"><b>${esc(taskName(s))}</b><em>${esc(reason(s))}</em></span><span class="sf-min">${s.minutes} 分</span>`, "sf-row" + (s.done ? " finished" : ""))).join("")}</div></section>
+    </div><aside>
+      ${p.total ? `<section class="sf-box"><div class="sf-flex"><h2>${esc(plan.name)}</h2>${btn("page:mastery", "详情", "link")}</div>
+        <div class="sf-stats two">${stat(`${p.verified}/${p.p0}`, "P0 已验证")}${stat(`${p.tested}/${p.total}`, "正式测过")}</div>${bar(projects())}${legend()}</section>
+      <section class="sf-box"><div class="sf-flex"><h2>八股</h2>${btn("page:basic", "全部", "link")}</div>
+        <div class="sf-stats two">${stat(`${b.tested}/${b.total}`, "学过")}${stat(b.weak, "待补强")}</div>${bar(notes())}</section>`
+        : `<section class="sf-box"><h2>还没有学习地图</h2><p>在知识库里放一份 meta/study-plan.json，就能按知识分支跟踪掌握度。没有它也能从题库限量选题。</p></section>`}
+      <p class="sf-foot"><a href="#/cards">打开原卡片复习</a></p>
+    </aside></div>`;
+  }
+
+  /* ───────── 地图 / 八股 ───────── */
+
+  function mapPage(): string {
+    const ts = page === "project" ? projects() : notes();
+    const groups = [...new Set(ts.map(t => t.group))];
+    const s = summarize(ts, all(), today);
+    if (!ts.length) return head(page === "project" ? "项目地图" : "后端八股") + connect() + `<section class="sf-box"><p>知识库里还没有对应的分支。</p></section>`;
+    const show = (t: Topic) => !filter || info(t).state === filter;
+    return `${head(page === "project" ? plan.name + " 项目地图" : "后端八股")}
+      <section class="sf-box sf-overview"><div class="sf-stats">${stat(`${s.tested}/${s.total}`, page === "project" ? "正式测过" : "学过")}${stat(s.verified, "已验证")}${stat(s.weak, "待补强")}${stat(groups.length, "主题")}</div>${bar(ts)}
+        <div class="sf-filter">${btn("filter:", "全部 " + ts.length, filter ? "" : "sel")}${STATES.map(k => {
+          const n = ts.filter(t => info(t).state === k).length;
+          return n || filter === k ? btn("filter:" + k, `${dot(k)}${STATE_LABEL[k]} ${n}`, filter === k ? "sel" : "") : "";
+        }).join("")}</div></section>
+      <div class="sf-atlas">${groups.map(g => {
+        const mine = ts.filter(t => t.group === g), rows = mine.filter(show);
+        const done = mine.filter(t => info(t).last).length;
+        return rows.length ? `<section class="sf-box"><div class="sf-flex"><h2>${esc(g)}</h2><span>${done}/${mine.length}</span></div>
+          ${rows.map(t => { const a = info(t); return btn("topic:" + t.id, `${dot(a.state)}<span class="sf-copy"><b>${esc(t.title)}</b><em>${esc(t.rank)} · ${esc(t.id)} · ${STATE_LABEL[a.state]}</em></span>`, "sf-branch"); }).join("")}</section>` : "";
+      }).join("") || `<section class="sf-box"><p>没有处于这个状态的分支。</p></section>`}</div>`;
+  }
+
+  function nextStep(t: Topic): string {
+    const a = info(t);
+    if (a.state === "verified") return `已验证。${a.due} 之后抽查一次，防止遗忘。`;
+    if (a.state === "pending") return a.variant ? "可以做变体复测了。无提示答到 3 分就算验证。" : `${addDays(a.last!.date, GAP)} 起可以做变体复测，中间不用再刷。`;
+    if (a.state === "weak") return a.last ? "先补上漏掉的因果，再闭卷说一遍。答对后重新计 7 天。" : "口试初诊薄弱，还没有正式测过。先闭卷答一次。";
+    return "先闭卷答一次主干，达到 2 分后进入待验证。";
+  }
+  function topicPage(): string {
+    const t = topics().find(x => x.id === detail);
+    if (!t) return head("分支详情") + `<section class="sf-box"><p>这个分支已不在当前地图里。</p>${btn("back", "返回", "btn")}</section>`;
+    const a = info(t), done = doneToday(t);
+    return `<section class="sf-box sf-practice"><div class="sf-flex">${btn("back", "← 返回", "link")}<span class="sf-state">${dot(a.state)}${STATE_LABEL[a.state]}</span></div>
+      <small>${esc(t.group)} · ${esc(t.rank)}${t.card ? "" : " · " + esc(t.id)}</small><h1>${esc(t.title)}</h1><p>${esc(nextStep(t))}</p>
+      <div class="sf-actions">${done ? `<p class="sf-note">今天已经练过，记为 ${done.study!.score} 分。想重来就先撤销下面的记录。</p>` : btn("practice:" + t.id, a.variant ? "做变体复测" : "开始闭卷练习", "btn primary")}</div>
+      ${t.card ? "" : `<div class="sf-adjust"><span>口试初诊</span><div class="sf-seg">${["0", "1", "2", "3"].map(v => btn("initial:" + v, v, String(a.initial) === v ? "sel" : "", `aria-label="初诊 ${v} 分"`)).join("")}${btn("initial:reset", "恢复", "")}</div><em>只影响抽题先后，不算掌握</em></div>`}
+      <h2 class="sf-sub">练习记录</h2>${a.history.slice().reverse().map(logRow).join("") || "<p>还没有正式练习过。</p>"}</section>`;
+  }
+
+  /* ───────── 掌握度 ───────── */
+
+  function masteryPage(): string {
+    const ts = projects();
+    if (!ts.length) return head("掌握度") + connect() + `<section class="sf-box"><p>配置学习地图后才能统计掌握度。</p></section>`;
+    const s = summarize(ts, all(), today), b = summarize(notes(), all(), today), ready = readiness(ts, all(), today);
+    const rate = (n: number, total: number) => total ? Math.round(100 * n / total) + "%" : "待测";
+    const recalls = s.recalls + b.recalls, lost = s.lost + b.lost, transfers = s.transfers + b.transfers, passed = s.passed + b.passed;
+    return `${head(plan.name + " 掌握度", btn("page:mock", "录入模拟面试", "btn"))}
+      <section class="sf-box"><div class="sf-stats">
+        ${stat(`${s.verified}/${s.p0}`, "P0 已验证", "核心指标")}${stat(rate(s.tested + b.tested, s.total + b.total), "知识覆盖率", `项目 ${s.tested}/${s.total}，八股 ${b.tested}/${b.total}`)}
+        ${stat(rate(lost, recalls), "7 天遗忘率", recalls ? `${lost}/${recalls} 次复测` : "满 7 天才有样本")}${stat(rate(passed, transfers), "迁移成功率", transfers ? `${passed}/${transfers} 次变体` : "满 7 天才有样本")}
+      </div>${bar(ts)}${legend()}${s.diagnosed || s.weak ? `<p class="sf-note">口试初诊只用来排先后，不计入「正式测过」和「已验证」。</p>` : ""}</section>
+      <div class="sf-grid even"><section class="sf-box"><div class="sf-flex"><h2>项目分支趋势</h2><div class="sf-seg">${[7, 14, 30].map(n => btn("days:" + n, `${n} 天`, days === n ? "sel" : "")).join("")}</div></div>
+        ${trendChart(trend(ts, all(), today, days), ts.length)}</section>
+      <section class="sf-box"><h2>${ready.ready ? "可以降频了" : "什么时候可以少练这个项目"}</h2><p>${ready.ready ? "三项都达到了，计划已自动改成每周抽查一次项目，时间让给八股。" : "三项都达到后，项目自动降到每周抽查一次。"}</p>
+        <ul class="sf-checks">${ready.checks.map(c => `<li class="${c.ok ? "ok" : ""}"><span>${c.label}</span><b>${c.value}${c.ok ? " 达到" : ""}</b></li>`).join("")}</ul></section></div>`;
+  }
+  function mockPage(): string {
+    return `<section class="sf-box sf-practice"><div class="sf-flex">${btn("page:mastery", "← 返回", "link")}<span>抵扣今天的项目练习</span></div>
+      <h1>录入模拟面试</h1><p>只给问到的分支打分。被提示才答出的记 1 分。</p>
+      <label class="sf-field">总时长（分钟）<input id="sf-mock-min" type="number" inputmode="numeric" min="0" max="180" value="${esc(mockMinutes)}"></label>
+      ${projects().map(t => `<div class="sf-mock"><span class="sf-copy"><b>${esc(t.title)}</b><em>${esc(t.group)} · ${esc(t.id)}</em></span>
+        ${doneToday(t) ? `<em>今天已记录</em>` : `<div class="sf-seg">${[0, 1, 2, 3].map(v => btn(`mock:${t.id}:${v}`, String(v), mockScores.get(t.id) === v ? "sel" : "", `aria-label="${v} 分，${GRADES[v]}"`)).join("")}</div>`}</div>`).join("")}
+      <div class="sf-sticky">${btn("mock-save", `保存 ${mockScores.size} 个分支`, "btn primary", mockScores.size ? "" : "disabled")}</div></section>`;
+  }
+
+  /* ───────── 周报 ───────── */
+
+  function logRow(e: ActivityEvent): string {
+    const x = e.study!, t = topics().find(t => t.id === e.id);
+    const result = x.skipped ? "跳过" : x.slot === "reflect" ? "复盘" : `${x.score} 分`;
+    const tags = [x.slot === "mock" ? "模拟面试" : "", x.variant ? "变体" : "", x.hinted ? "看过提示" : "", x.error ? "有关键错误" : "", x.cause || ""].filter(Boolean);
+    return `<div class="sf-log"><div><b>${esc(t ? brief(t.title) : e.title || "")}</b><em>${e.date.slice(5)} · ${esc([t?.group, ...tags].filter(Boolean).join(" · "))}</em>${x.note ? `<p>${esc(x.note)}</p>` : ""}</div>
+      <span>${result}</span>${btn(`undo:${e.date}:${e.id}`, "撤销", "link")}</div>`;
+  }
+  function reportPage(): string {
+    const end = addDays(today, -7 * week), start = addDays(end, -6);
+    const list = log().filter(e => e.date >= start && e.date <= end), real = attempts(list);
+    const names = new Map(topics().map(t => [t.id, t]));
+    const ts = projects(), now = summarize(ts, all(), end), before = summarize(ts, all(), addDays(start, -1));
+    const retests = real.filter(e => e.study!.variant), passed = retests.filter(e => e.study!.score === 3 && !e.study!.error && !e.study!.hinted);
+    const reviews = state.reviewLib.questions.flatMap(q => q.reviews.map(r => r.date));
+    const causes = CAUSES.map(c => [c, real.filter(e => e.study!.cause === c).length] as const).filter(c => c[1]).sort((a, b) => b[1] - a[1]);
+    const bars = Array.from({ length: 7 }, (_, i) => { const date = addDays(start, i); return { date, minutes: minutesOf(list.filter(e => e.date === date)), cards: reviews.filter(d => d === date).length }; });
+    const old = bars.reduce((n, d) => n + d.cards, 0), active = bars.filter(d => d.minutes).length, gain = now.verified - before.verified;
+    return `${head("周报", `<div class="sf-seg">${btn("week:1", "‹", "", 'aria-label="前一周"')}<span>${start.slice(5).replace("-", ".")} – ${end.slice(5).replace("-", ".")}</span>${btn("week:-1", "›", "", `aria-label="后一周" ${week ? "" : "disabled"}`)}</div>`)}
+      <section class="sf-box"><div class="sf-stats">
+        ${stat(minutesOf(list), "学习分钟", `${active} 天有练习`)}${stat(new Set(real.filter(e => e.study!.slot === "new").map(e => e.id)).size, "新学分支")}
+        ${stat(new Set(real.flatMap(e => names.get(e.id!)?.group ?? [])).size, "触达主题")}${stat(retests.length ? `${passed.length}/${retests.length}` : "待测", "变体通过")}</div>
+        ${active ? weekBars(bars, 45) : `<p>${week ? "这一周" : "最近 7 天"}还没有练习。做完第一项后，这里会显示每天的分钟数。</p>`}${old ? `<p class="sf-note">同期原卡片复习 ${old} 条，不计入上面的分钟数。</p>` : ""}</section>
+      <div class="sf-grid even"><section class="sf-box"><h2>掌握度变化</h2><div class="sf-stats two">${stat(`${now.verified}/${now.p0}`, "P0 已验证", `比上周 ${gain > 0 ? "+" : ""}${gain}`)}${stat(`${now.tested}/${now.total}`, "正式测过", `比上周 +${now.tested - before.tested}`)}</div></section>
+      <section class="sf-box"><h2>错在哪里</h2>${causes.map(([c, n]) => `<div class="sf-cause"><span>${c}</span><i style="width:${60 * n / causes[0][1]}%"></i><b>${n}</b></div>`).join("") || "<p>这周还没有标记错因。</p>"}</section></div>
+      <section class="sf-box"><h2>练习记录</h2>${list.slice().reverse().map(logRow).join("") || "<p>这周还没有练习记录。</p>"}</section>`;
+  }
+
+  /* ───────── 练习 ───────── */
+
+  function open(t: Topic | undefined, slot: string) {
+    if (t && doneToday(t)) { detail = t.id; back = page === "topic" ? back : page; go("topic"); return; }
+    const variant = !!t && info(t).variant, q = t && question(t);
+    const prompt = !t ? "今天哪个结论你说对了，原因却没说清？"
+      : variant ? nextVariant(t, all()) || `假设现场条件变了：换一个你没练过的故障或反例，重新解释「${brief(t.title)}」。` : q?.title || t.title;
+    practice = { topic: t, slot, minutes: tasks().find(s => s.slot === slot)?.minutes ?? 0, start: Date.now(), variant, prompt,
+      phase: "ask", hinted: !!t && revealed().includes(t.id), content: "", lesson: "", answer: "", note: "", cause: "", error: false, working: "" };
+    draw(); top();
+  }
+  async function source(t: Topic): Promise<{ text: string; html: string }> {
+    if (t.path) {
+      const doc = await ctx.openLibraryFile(t.path);
+      const text = doc?.text.split(/^### /m).find(s => s.startsWith(t.id + " "))?.split(/^## /m)[0] ?? "";
+      return { text, html: text ? render(text) : "<p>笔记里没有找到这一节，请在题库检查编号。</p>" };
+    }
+    const map = bank(), q = question(t);
+    const text = q ? q.points.map(p => "- " + p).join("\n") + "\n\n" + q.answer : "";
+    const more = [...t.follow || [], ...t.merged || []].flatMap(id => {
+      const item = map.get(id);
+      return item ? [`<details><summary>${t.merged?.includes(id) ? "同一推理" : "可能追问"}：${esc(item.title)}</summary>${render(item.answer || item.points.join("\n\n"))}</details>`] : [];
+    });
+    return { text, html: `<p><b>验收点</b>：${esc(t.title)}</p>${render(text)}${more.join("")}` };
+  }
+  async function reveal(hinted: boolean) {
+    const p = practice, t = p?.topic;
+    if (!p || !t) return;
+    await stopVoice();
+    p.phase = "review";
+    p.hinted ||= hinted;
+    p.content = "<p>正在读取…</p>";
+    markRevealed(t.id);
+    draw();
+    try { p.content = (await source(t)).html; } catch { p.content = "<p>暂时读不到原文，请检查连接后重新展开。</p>"; }
+    if (practice === p) draw();
+  }
+  /** 需要模型的操作共用：显示进行中、报错、避免重复点击 */
+  async function withModel(label: string, run: (p: Practice, t: Topic) => Promise<void>) {
+    const p = practice, t = p?.topic;
+    if (!p || !t || p.working) return;
+    p.working = label;
+    draw();
+    try { await run(p, t); } catch (error) { if (practice === p) ctx.toast(`${label}失败：${errText(error)}`, "error"); }
+    p.working = "";
+    if (practice === p) draw();
+  }
+  function practicePage(p: Practice): string {
+    const t = p.topic, fails = t ? info(t).fails : 0, local = !!p.working;
+    const ask = `<textarea id="sf-answer" rows="5" placeholder="可以只口述。写下来或用语音输入，之后能让 AI 判分">${esc(p.answer)}</textarea>
+      <div class="sf-actions">${btn("reveal", "答完了，核对", "btn primary", local ? "disabled" : "")}${btn("voice", `${ICONS.mic}<span>${recorder ? "停止录音" : "语音作答"}</span>`, "btn")}
+        ${p.variant ? btn("variant", p.working || "换一道陌生变体", "btn", local ? "disabled" : "") : ""}</div>
+      <div class="sf-actions quiet">${btn("hint", t?.path && !info(t).last ? "没学过，先看笔记" : "想不出来，看提示", "link")}${btn("skip", "今天跳过", "link")}</div>`;
+    const g = p.grade, advice = g && suggest(g, p.variant), points = t ? gradingPoints(t, question(t), p.variant) : [];
+    const review = `${p.answer.trim() ? `<details class="sf-more" open><summary>你的回答</summary><p class="sf-answer">${esc(p.answer)}</p></details>` : ""}
+      <details class="sf-more" open><summary>${t?.path ? "笔记原文" : "得分点与追问"}</summary><div class="md sf-content">${p.content}</div></details>
+      ${g ? `<div class="sf-grade"><b>AI 建议 ${advice!.score} 分</b><p>${esc(g.summary)}</p><ul>${g.points.map((x, i) => `<li>${{ hit: "说到", miss: "漏了", wrong: "说错" }[x.verdict]}：${esc(points[i])}${x.verdict !== "hit" && x.reason ? `（${esc(x.reason)}）` : ""}</li>`).join("")}</ul></div>`
+        : p.answer.trim() ? btn("grade", p.working || "让 AI 判分", "btn", local ? "disabled" : "") : ""}
+      <div class="sf-causes"><span>错因（可不选）</span>${CAUSES.map(c => btn("cause:" + c, c, p.cause === c ? "sel" : "")).join("")}</div>
+      <textarea id="sf-note" rows="2" placeholder="漏掉的一条因果或反例">${esc(p.note)}</textarea>
+      <label class="sf-check"><input type="checkbox" id="sf-error" ${p.error ? "checked" : ""}> 仍有关键事实说错</label>
+      ${p.hinted ? `<p class="sf-note">看过笔记或提示，今天最高记 1 分。明天再闭卷答一次。</p>` : ""}
+      <div class="sf-grades">${GRADES.map((v, i) => btn("score:" + i, `<b>${i}</b>${v}`, advice?.score === i ? "sel" : "", p.hinted && i > 1 ? "disabled" : "")).join("")}</div>`;
+    return `<section class="sf-box sf-practice"><div class="sf-flex">${btn("leave", "← 退出", "link")}<span id="sf-clock"></span></div>
+      <small>${t ? `${esc(t.group)} · ${p.variant ? "变体复测" : "闭卷"}` : "今日复盘"}</small><h1>${esc(p.prompt)}</h1>
+      ${t && fails > 1 && p.phase === "ask" ? `<div class="sf-lesson"><b>连续 ${fails} 次没过，先别硬背</b><p>看一段短讲解，合上后自己举一个反例。今天记 1 分，明天换个情境再测。</p>${p.lesson ? "" : btn("lesson", p.working || "看短讲解和反例", "btn", local ? "disabled" : "")}</div>` : ""}
+      ${p.lesson ? `<div class="md sf-content">${render(p.lesson)}</div>` : ""}
+      ${!t ? `${log().filter(e => e.date === today && e.study!.note).map(e => `<p class="sf-note">${esc(e.study!.note)}</p>`).join("")}
+        <textarea id="sf-note" rows="4" placeholder="例如：超时不等于失败，所以不能直接退款，要先核账">${esc(p.note)}</textarea><div class="sf-actions">${btn("score:0", "保存复盘", "btn primary")}</div>`
+        : p.phase === "ask" ? ask : review}</section>`;
+  }
+
+  async function stopVoice() {
+    const r = recorder;
+    recorder = undefined;
+    if (r) await r.stop().catch(() => "");
+  }
+  async function voice() {
+    if (recorder) { await stopVoice(); draw(); return; }
+    const p = practice, t = p?.topic;
+    if (!p || !t) return;
+    const prefix = p.answer.trim() ? p.answer.trim() + "\n" : "";
+    const onText = (text: string) => {
+      if (practice !== p || !text) return;
+      p.answer = prefix + text;
+      const el = root.querySelector<HTMLTextAreaElement>("#sf-answer");
+      if (el) el.value = p.answer;
+    };
+    try {
+      const base = ctx.companionBase();
+      const ready = state.adapter.mode === "local" && await fetch(base + "/api/asr/status", { cache: "no-store" })
+        .then(async r => r.ok && !!(await r.json() as { configured?: boolean }).configured).catch(() => false);
+      const r = ready ? await startCompanionAsr(base, { title: p.prompt, points: question(t)?.points ?? [t.title] }, onText)
+        : startBrowserSpeech(onText, () => { recorder = undefined; if (practice === p) draw(); });
+      if (practice !== p) { r.cancel(); return; }
+      recorder = r;
+      draw();
+    } catch (error) { ctx.toast(errText(error), "error"); }
+  }
+  function leave() {
+    recorder?.cancel();
+    recorder = undefined;
+    practice = undefined;
+    draw(); top();
+  }
+
+  async function record(events: ActivityEvent[]) {
+    const pin = snapshot(topics(), all(), today, new Date().toISOString());
+    await ctx.recordActivity(pin ? [pin, ...events] : events);
+  }
+  async function save(score: number) {
+    const p = practice;
+    if (!p || saving) return;
+    const t = p.topic, note = p.note.trim();
+    if (!t && !note) { ctx.toast("先写下一条复盘", "warn"); return; }
+    saving = true;
+    try {
+      // 中途离开不会把挂机时间算进去
+      const cap = Math.max(p.minutes, 10) * 2 * 60;
+      const seconds = Math.min(cap, Math.floor((Date.now() - p.start) / 1000));
+      await record([{ type: "study", id: t?.id || "reflection", date: today, at: new Date().toISOString(), title: t?.title || "今日复盘",
+        study: { score: p.hinted ? Math.min(1, score) : score, variant: p.variant, error: p.error, note, slot: p.slot, seconds, prompt: p.prompt,
+          ...(p.hinted ? { hinted: true } : {}), ...(p.cause ? { cause: p.cause } : {}), ...(score < 0 ? { skipped: true } : {}) } }]);
+      leave();
+      ctx.toast(score < 0 ? "已跳过，两天后再安排" : "已记录");
+    } finally { saving = false; }
+  }
+  async function undo(date: string, id: string) {
+    const e = log().find(e => e.date === date && e.id === id);
+    if (!e || !(await confirmDialog(`撤销 ${date} 的这条记录？掌握度会按剩余记录重新计算。`, "撤销"))) return;
+    await ctx.recordActivity([{ ...e, at: new Date().toISOString(), study: { ...e.study!, undone: true } }]);
+    ctx.toast("已撤销");
+  }
+  async function adjust(value: string) {
+    const t = topics().find(x => x.id === detail);
+    if (!t) return;
+    await ctx.recordActivity([{ type: "study", id: INITIAL + t.id, date: today, at: new Date().toISOString(), title: t.title,
+      study: { score: value === "reset" ? t.initial ?? 0 : Number(value), variant: false, error: false, note: "", seconds: 0, slot: "initial", ...(value === "reset" ? { undone: true } : {}) } }]);
+    // 早先日期的调整也要一并撤销，才算恢复到配置里的初诊
+    if (value === "reset") {
+      const earlier = all().filter(e => e.id === INITIAL + t.id && e.study && !e.study.undone);
+      if (earlier.length) await ctx.recordActivity(earlier.map(e => ({ ...e, at: new Date().toISOString(), study: { ...e.study!, undone: true } })));
+    }
+    ctx.toast("已调整，明天的选题开始生效");
+  }
+  async function saveMock() {
+    if (saving || !mockScores.size) return;
+    saving = true;
+    try {
+      const at = new Date().toISOString(), seconds = Math.round(Math.max(0, Math.min(180, Number(mockMinutes) || 0)) * 60 / mockScores.size);
+      const byId = new Map(projects().map(t => [t.id, t]));
+      await record([...mockScores].map(([id, score]) => ({ type: "study" as const, id, date: today, at, title: byId.get(id)!.title,
+        study: { score, variant: info(byId.get(id)!).variant, error: false, note: "", seconds, slot: "mock" } })));
+      mockScores = new Map(); mockMinutes = "";
+      ctx.toast("已录入，抵扣今天的项目练习");
+      go("today");
+    } finally { saving = false; }
+  }
+
+  /* ───────── 绘制与事件 ───────── */
+
+  function draw() {
+    if (stopped) return;
+    const pages: Record<Page, () => string> = { today: todayPage, project: mapPage, basic: mapPage, mastery: masteryPage, report: reportPage, topic: topicPage, mock: mockPage };
+    root.innerHTML = `<div class="sf">${practice ? practicePage(practice) : !loaded ? "<p>正在整理学习计划…</p>" : pages[page]()}</div>`;
+    tick();
+  }
+  function tick() {
+    const el = root.querySelector<HTMLElement>("#sf-clock");
+    if (!el || !practice) return;
+    const s = Math.floor((Date.now() - practice.start) / 1000), max = practice.minutes * 60;
+    el.textContent = clockText(s) + (max ? s >= max ? "，时间到了" : ` / ${clockText(max)}` : "");
+  }
+  root.onclick = e => {
+    const el = (e.target as Element).closest<HTMLElement>("[data-action]");
+    if (!el || saving) return;
+    const [act, ...rest] = el.dataset.action!.split(":"), val = rest.join(":");
+    const p = practice;
+    if (act === "page") { filter = ""; week = 0; go(val as Page); }
+    else if (act === "mode") { busy = val === "busy"; try { localStorage.setItem(`${scoped()}.busy`, busy ? today : ""); } catch { /* 隐私模式 */ } draw(); }
+    else if (act === "filter") { filter = val; draw(); }
+    else if (act === "days") { days = Number(val); draw(); }
+    else if (act === "week") { week = Math.max(0, week + Number(val)); draw(); }
+    else if (act === "topic") { detail = val; back = page; go("topic"); }
+    else if (act === "back") go(back);
+    else if (act === "slot") { const s = tasks().find(s => s.slot === val); if (s) open(s.topic, val); }
+    else if (act === "practice") open(topics().find(t => t.id === val), tasks().find(s => s.topic?.id === val)?.slot || "extra");
+    else if (act === "initial") void adjust(val);
+    else if (act === "undo") void undo(val.slice(0, 10), val.slice(11));
+    else if (act === "mock") { const i = val.lastIndexOf(":"), id = val.slice(0, i), v = Number(val.slice(i + 1)); if (mockScores.get(id) === v) mockScores.delete(id); else mockScores.set(id, v); draw(); }
+    else if (act === "mock-save") void saveMock();
+    else if (!p) return;
+    else if (act === "leave") leave();
+    else if (act === "reveal") void reveal(false);
+    else if (act === "hint") void reveal(true);
+    else if (act === "skip") void save(-1);
+    else if (act === "score") void save(Number(val));
+    else if (act === "cause") { p.cause = p.cause === val ? "" : val; draw(); }
+    else if (act === "voice") void voice();
+    else if (act === "variant") void withModel("出题", async (p, t) => {
+      const llm = llmOrToast(ctx);
+      if (!llm) return;
+      const used = [p.prompt, ...info(t).history.flatMap(e => e.study!.prompt ?? [])];
+      p.prompt = await makeVariant(llm, t, question(t), used);
+    });
+    else if (act === "lesson") void withModel("讲解", async (p, t) => {
+      p.hinted = true;
+      markRevealed(t.id);
+      const src = await source(t), llm = llmOrToast(ctx);
+      p.lesson = llm ? await explain(llm, t, question(t), src.text) : src.text;
+    });
+    else if (act === "grade") void withModel("判分", async (p, t) => {
+      const llm = llmOrToast(ctx);
+      if (!llm) return;
+      p.grade = await gradeAnswer(llm, t, question(t), p.prompt, p.variant, p.answer);
+      p.error = suggest(p.grade, p.variant).error;
+    });
+  };
+  root.oninput = e => {
+    const el = e.target as HTMLInputElement;
+    if (el.id === "sf-mock-min") mockMinutes = el.value;
+    else if (!practice) return;
+    else if (el.id === "sf-answer") practice.answer = el.value;
+    else if (el.id === "sf-note") practice.note = el.value;
+    else if (el.id === "sf-error") practice.error = el.checked;
+  };
+  root.onpointermove = root.onpointerdown = e => {
+    const hit = (e.target as Element).closest(".sf-chart .hit"), tip = root.querySelector<HTMLElement>(".sf-tip");
+    if (!tip) return;
+    tip.hidden = !hit;
+    root.querySelector(".sf-chart .hit.on")?.classList.remove("on");
+    if (!hit) return;
+    hit.classList.add("on");
+    tip.textContent = hit.querySelector("title")!.textContent;
+    const box = tip.parentElement!.getBoundingClientRect(), r = hit.getBoundingClientRect();
+    tip.style.left = Math.min(Math.max(0, r.left + r.width / 2 - box.left - tip.offsetWidth / 2), box.width - tip.offsetWidth) + "px";
+  };
+
+  const timer = setInterval(() => {
+    if (today !== todayStr() && !practice) { today = todayStr(); busy = false; draw(); }
+    tick();
+  }, 1000);
+  // 手机从后台切回来时重新拉取，避免看着另一台设备练习前的旧状态
+  const visible = () => {
+    if (document.visibilityState !== "visible" || practice || !navigator.onLine || state.loading || Date.now() - refreshed < 60_000) return;
+    refreshed = Date.now();
+    void ctx.reload(true);
+  };
+  document.addEventListener("visibilitychange", visible);
+  const redraw = debounce(() => { if (!practice && page !== "mock") draw(); }, 50);
+  const unsubscribe = ctx.subscribe(reason => {
+    if (loaded && loaded !== scoped()) { loaded = ""; plan = blank; page = "today"; if (practice) leave(); else draw(); }
+    if (reason === "all" && !state.loading) void load();
+    else if (["activity", "library"].includes(reason)) redraw();
+  });
+  draw();
+  if (!state.loading) void load();
+  return { destroy() {
+    stopped = true;
+    recorder?.cancel();
+    unsubscribe();
+    clearInterval(timer);
+    document.removeEventListener("visibilitychange", visible);
+    root.onclick = root.oninput = root.onpointermove = root.onpointerdown = null;
+  } };
 };

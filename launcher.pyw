@@ -20,16 +20,10 @@ import webbrowser
 from pathlib import Path
 
 from git_sync import check_app_update
+from instance import SECONDARY, read_config
 
 ROOT = Path(__file__).resolve().parent
 LOG_DIR = ROOT / "logs"
-
-
-def read_config() -> dict:
-    try:
-        return json.loads((ROOT / "config.json").read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
-        return {}
 
 
 def port() -> int:
@@ -124,8 +118,9 @@ def find_edge() -> str | None:
 # ---------- 任务栏合并 ----------
 # Edge 的 --app 窗口没有自己的 AppUserModelID，任务栏会把它和固定的快捷方式分成两个按钮。
 # 给窗口打上与快捷方式相同的 ID（见 tools/make_shortcuts.ps1），两者就合成一个按钮。
-APP_ID = "OfferForge.App"
-WINDOW_TITLE = "OfferForge"
+APP_ID = "OfferForge.Study" if SECONDARY else "OfferForge.App"
+# 与 index.html 的标题一致；不以 OfferForge 开头，原版启动器才不会误把这个窗口当成自己的
+WINDOW_TITLE = "学习计划"
 ICON_PATH = ROOT / "assets" / "offerforge.ico"
 
 
@@ -137,7 +132,7 @@ def _win32():
 
 
 def find_app_windows() -> list[int]:
-    """标题含 OfferForge（或旧名 OfferLib）的 Edge/Chromium 顶层窗口。"""
+    """标题以「学习计划」开头的 Edge/Chromium 顶层窗口。"""
     ctypes, wintypes = _win32()
     user32 = ctypes.windll.user32
     found: list[int] = []
@@ -150,7 +145,7 @@ def find_app_windows() -> list[int]:
         user32.GetClassNameW(hwnd, cls, 64)
         title = ctypes.create_unicode_buffer(256)
         user32.GetWindowTextW(hwnd, title, 256)
-        if cls.value.startswith("Chrome_WidgetWin") and title.value.startswith((WINDOW_TITLE, "OfferLib")):
+        if cls.value.startswith("Chrome_WidgetWin") and title.value.startswith(WINDOW_TITLE):
             found.append(hwnd)
         return True
 
@@ -193,7 +188,7 @@ def tag_window(hwnd: int) -> bool:
     props = [  # 先写重新启动信息，最后写 ID
         (2, f'"{pyw if pyw.exists() else sys.executable}" "{ROOT / "launcher.pyw"}"'),  # RelaunchCommand
         (3, f"{ICON_PATH},0"),  # RelaunchIconResource
-        (4, "OfferForge"),  # RelaunchDisplayNameResource
+        (4, "OfferForge 学习计划"),  # RelaunchDisplayNameResource
         (5, APP_ID),  # ID
     ]
     ok = True
@@ -306,7 +301,7 @@ class WindowShowHook:
         title = c.create_unicode_buffer(256)
         u.GetWindowTextW(hwnd, title, 256)
         # 页面标题加载前，Edge 会先用地址当标题
-        return title.value.startswith((WINDOW_TITLE, "OfferLib")) or f"127.0.0.1:{port()}" in title.value
+        return title.value.startswith(WINDOW_TITLE) or f"127.0.0.1:{port()}" in title.value
 
     def __enter__(self):
         c, w = self.ctypes, self.wintypes
@@ -362,7 +357,8 @@ def launch() -> None:
         post("/api/sync/pull", timeout=5)
     else:
         sync = read_config().get("sync") or {}
-        app_update = check_app_update(ROOT) if sync.get("checkAppUpdate", True) else None
+        # 第二实例的前端要重新构建才生效，不自动拉代码
+        app_update = check_app_update(ROOT) if sync.get("checkAppUpdate", True) and not SECONDARY else None
         if not start_server(app_update):
             message(f"OfferForge 服务没能启动，请查看日志：\n{LOG_DIR / 'server.log'}", error=True)
             return

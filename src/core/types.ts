@@ -452,11 +452,30 @@ export interface DiaryCategoryProposal {
 
 /* ───── 跨端活动日志与 DiaryLens 联动 ───── */
 
+export interface StudyResult {
+  score: number;
+  variant: boolean;
+  error: boolean;
+  note: string;
+  seconds: number;
+  /** new / old1 / old2 / project1 / project2 / reflect 为计划槽位；extra 自选，mock 模拟面试，initial 初诊调整 */
+  slot: string;
+  skipped?: boolean;
+  /** 作答前看过答案或提示：最高按 1 分计 */
+  hinted?: boolean;
+  /** 撤销：同日同分支的记录以最后写入为准，因此撤销也能跨设备同步 */
+  undone?: boolean;
+  cause?: string;
+  prompt?: string;
+}
+
 export interface ActivityEvent {
   date: DateStr;
   at: string;
-  type: "post" | "question" | "graded" | "study";
-  study?: { score: number; variant: boolean; error: boolean; note: string; seconds: number; slot: string; skipped?: boolean };
+  type: "post" | "question" | "graded" | "study" | "plan";
+  study?: StudyResult;
+  /** type 为 plan 时：当天任务快照，槽位 → 分支 id。多设备据此看到同一份计划 */
+  plan?: Record<string, string>;
   id?: string;
   title?: string;
   ids?: string[];

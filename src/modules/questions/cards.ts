@@ -87,9 +87,9 @@ function speechCtor(): SRCtor | undefined {
   return w.SpeechRecognition ?? w.webkitSpeechRecognition;
 }
 
-interface Recorder { stop(): Promise<string>; cancel(): void }
+export interface Recorder { stop(): Promise<string>; cancel(): void }
 
-function startBrowserSpeech(onText: (text: string) => void, onEnd: () => void): Recorder {
+export function startBrowserSpeech(onText: (text: string) => void, onEnd: () => void): Recorder {
   const Ctor = speechCtor();
   if (!Ctor) throw new Error("当前浏览器不支持语音识别，可以改用手动输入");
   const rec = new Ctor();
@@ -145,7 +145,7 @@ async function companionPost<T>(url: string, body: BodyInit, json = true): Promi
   return data;
 }
 
-async function startCompanionAsr(base: string, q: Question, onText: (text: string) => void): Promise<Recorder> {
+export async function startCompanionAsr(base: string, q: Pick<Question, "title" | "points">, onText: (text: string) => void): Promise<Recorder> {
   const { id } = await companionPost<{ id: string }>(base + "/api/asr/start", JSON.stringify({ title: q.title, points: q.points }));
   let stream: MediaStream;
   try {

@@ -1,33 +1,177 @@
 import { describe, expect, it } from "vitest";
-import { daily,evidence,type Topic } from "../src/modules/study/plan";
-import type { ActivityEvent } from "../src/core";
-const topic=(id:string,path?:string,links:string[]=[]):Topic=>({id,title:id,group:id,links,path,rank:"P0"});
-const sample=(id:string,date:string,score=2,variant=false,error=false,slot="extra"):ActivityEvent=>({
-  id,date,at:date,type:"study",study:{score,variant,error,slot,note:"",seconds:60}
+import {
+  daily, evidence, nextVariant, readiness, snapshot, summarize, trend, INITIAL, isProject, type Slot, type Topic,
+} from "../src/modules/study/plan";
+import { addDays, mergeActivityData, type ActivityEvent, type StudyResult } from "../src/core";
+
+const topic = (id: string, path?: string, links: string[] = [], extra: Partial<Topic> = {}): Topic =>
+  ({ id, title: id, group: id, links, path, rank: "P0", ...extra });
+const sample = (id: string, date: string, score = 2, more: Partial<StudyResult> = {}): ActivityEvent => ({
+  id, date, at: date, type: "study", study: { score, variant: false, error: false, slot: "extra", note: "", seconds: 60, ...more },
 });
-const day="2026-01-08";
-const bank=[topic("new","a"),topic("one","b",["same"]),topic("two","c"),topic("duplicate",undefined,["same"]),topic("p"),topic("q")];
-const previous=[sample("one","2026-01-01"),sample("two","2026-01-01")];
-describe("daily budgets",()=>{
- it("reserves new material, suppresses overlapping skills and caps time",()=>{
-   for (const busy of [true,false]){
-     const slots=daily(bank,previous,day,busy);
-     expect(slots.reduce((n,x)=>n+x.minutes,0)).toBe(busy?20:45);
-     expect(slots[0].topic?.id).toBe("new");
-     expect(slots.map(s=>s.topic?.id)).not.toContain("duplicate");
-   }
- });
- it("never refills a graded slot or promotes follow-ups",()=>{
-   const result=daily(bank,[...previous,sample("new",day,2,false,false,"new")],day,false);
-   expect(result[0].done?.id).toBe("new");
-   expect(result.filter(s=>s.topic?.id==="new")).toHaveLength(1);
- });
- it("requires two independent attempts, a delayed variant and no unresolved error",()=>{
-   const t={...bank[1],initial:3};
-   expect(evidence(t,[],day).verified).toBe(false);
-   for(const [date,v,err,ok] of [["2026-01-07",true,false,false],[day,false,false,false],[day,true,true,false],[day,true,false,true]] as const){
-     expect(evidence(t,[...previous,sample("one",date,3,v,err)],day).verified).toBe(ok);
-   }
-   expect(evidence(t,[...previous,sample("one",day,3,true),sample("one","2026-01-09",1)],"2026-01-09").verified).toBe(false);
- });
+const ids = (slots: Slot[]) => slots.map(s => `${s.slot}:${s.topic?.id ?? ""}`);
+const day = "2026-01-08";
+const bank = [topic("new", "a"), topic("one", "b", ["same"]), topic("two", "c"), topic("duplicate", undefined, ["same"]), topic("p"), topic("q")];
+const previous = [sample("one", "2026-01-01"), sample("two", "2026-01-01")];
+
+describe("daily budgets", () => {
+  it("reserves new material, suppresses overlapping skills and caps time", () => {
+    for (const busy of [true, false]) {
+      const slots = daily(bank, previous, day, busy);
+      expect(slots.reduce((n, x) => n + x.minutes, 0)).toBe(busy ? 20 : 45);
+      expect(slots[0].topic?.id).toBe("new");
+      expect(slots.map(s => s.topic?.id)).not.toContain("duplicate");
+    }
+  });
+  it("never refills a graded slot", () => {
+    const result = daily(bank, [...previous, sample("new", day, 2, { slot: "new" })], day, false);
+    expect(result[0].done?.id).toBe("new");
+    expect(result.filter(s => s.topic?.id === "new")).toHaveLength(1);
+  });
+  it("keeps the same tasks after any grading order", () => {
+    const before = daily(bank, previous, day, false);
+    let events = [...previous];
+    for (const s of [...before].reverse()) {
+      if (s.topic) events = [...events, sample(s.topic.id, day, 0, { slot: s.slot, error: true })];
+      expect(ids(daily(bank, events, day, false))).toEqual(ids(before));
+    }
+    expect(daily(bank, events, day, false).filter(s => s.slot !== "reflect").every(s => s.done)).toBe(true);
+  });
+  it("counts a planned topic practised from the map, and an undo reopens it", () => {
+    const graded = [...previous, sample("new", day)];
+    expect(daily(bank, graded, day, false)[0].done).toBeTruthy();
+    expect(daily(bank, [...previous, sample("new", day, 2, { undone: true })], day, false)[0].done).toBeUndefined();
+  });
+  it("pins the day once a snapshot exists, even if older records or topics arrive later", () => {
+    const before = daily(bank, previous, day, false);
+    const pin = snapshot(bank, previous, day, day)!;
+    const late = [...previous, pin, sample("p", "2026-01-07", 3), sample("two", "2026-01-07", 3)];
+    const more = [topic("fresh", "z"), ...bank, topic("r", undefined, [], { initial: 0 })];
+    expect(ids(daily(more, late, day, false))).toEqual(ids(before));
+    expect(snapshot(bank, late, day, day)).toBeUndefined();
+    const missing = bank.filter(t => t.id !== "new");
+    expect(daily(missing, late, day, false).some(s => s.topic?.id === "new")).toBe(false);
+  });
+  it("uses one plan for both modes, so switching never doubles work", () => {
+    const full = daily(bank, previous, day, false), light = daily(bank, previous, day, true);
+    for (const s of light) expect(s.topic?.id).toBe(full.find(x => x.slot === s.slot)?.topic?.id);
+    const second = full.find(s => s.slot === "project2")!.topic!.id;
+    const after = daily(bank, [...previous, sample(second, day, 2, { slot: "project2" })], day, true);
+    expect(after.find(s => s.label === "项目")?.done?.id).toBe(second);
+  });
+  it("lets a mock interview replace the day's project practice", () => {
+    const more = [...bank, topic("m1", undefined, [], { rank: "P2" }), topic("m2", undefined, [], { rank: "P2" })];
+    const mocks = [sample("m1", day, 3, { slot: "mock" }), sample("m2", day, 1, { slot: "mock" })];
+    const slots = daily(more, [...previous, ...mocks], day, false).filter(s => s.slot.startsWith("project"));
+    expect(slots.map(s => s.done?.id)).toEqual(["m1", "m2"]);
+  });
+  it("rests skipped topics instead of offering them every day", () => {
+    const skip = sample("new", addDays(day, -1), -1, { skipped: true });
+    expect(daily(bank, [...previous, skip], day, false)[0].topic?.id).not.toBe("new");
+    expect(daily(bank, [...previous, skip], addDays(day, 2), false)[0].topic?.id).toBe("new");
+  });
+});
+
+describe("mastery evidence", () => {
+  const t = topic("one", "b", [], { initial: 3 });
+  const check = (...events: ActivityEvent[]) => evidence(t, events, events.at(-1)?.date ?? day).state;
+  const first = sample("one", "2026-01-01");
+  it("moves through every state", () => {
+    expect(evidence(topic("x"), [], day).state).toBe("untested");
+    expect(evidence(t, [], day).state).toBe("diagnosed");
+    expect(evidence(topic("x", undefined, [], { initial: 1 }), [], day).state).toBe("weak");
+    expect(check(first)).toBe("pending");
+    expect(check(first, sample("one", day, 3, { variant: true }))).toBe("verified");
+    expect(check(first, sample("one", day, 3))).toBe("pending");
+    expect(check(first, sample("one", "2026-01-07", 3, { variant: true }))).toBe("pending");
+    expect(check(first, sample("one", day, 3, { variant: true, error: true }))).toBe("weak");
+    expect(check(first, sample("one", day, 3, { variant: true }), sample("one", "2026-01-29", 1))).toBe("weak");
+    expect(check(first, sample("one", day, 3, { variant: true }), sample("one", "2026-01-29", 2, { variant: true }))).toBe("pending");
+  });
+  it("measures the gap from the last time the answer was seen", () => {
+    expect(check(first, sample("one", "2026-01-06"), sample("one", day, 3, { variant: true }))).toBe("pending");
+  });
+  it("never credits an answer given after a hint", () => {
+    expect(check(sample("one", "2026-01-01", 3, { hinted: true }))).toBe("weak");
+    expect(check(first, sample("one", day, 3, { variant: true, hinted: true }))).toBe("weak");
+  });
+  it("restarts the clock after a wrong answer", () => {
+    expect(check(first, sample("one", "2026-01-08", 1), sample("one", "2026-01-15", 3, { variant: true }))).toBe("pending");
+  });
+  it("applies manual diagnosis without counting it as practice", () => {
+    const adjust = sample(INITIAL + "one", day, 0, { slot: "initial" });
+    expect(evidence(t, [adjust], day)).toMatchObject({ state: "weak", initial: 0, history: [] });
+    expect(evidence(t, [{ ...adjust, study: { ...adjust.study!, undone: true } }], day).initial).toBe(3);
+  });
+  it("syncs an undo made on another device", () => {
+    const score = { ...sample("one", day), at: "1" }, undo = { ...sample("one", day, 2, { undone: true }), at: "2" };
+    for (const [a, b] of [[score, undo], [undo, score]]) {
+      expect(evidence(t, mergeActivityData({ since: "", events: [a] }, { since: "", events: [b] }).events, day).history).toHaveLength(0);
+    }
+  });
+  it("does not repeat a used variant", () => {
+    const v = topic("v", undefined, [], { variant: "A", variants: ["B"] });
+    expect(nextVariant(v, [])).toBe("A");
+    expect(nextVariant(v, [sample("v", day, 3, { prompt: "A" })])).toBe("B");
+    expect(nextVariant(v, [sample("v", day, 3, { prompt: "A" }), sample("v", "2026-01-20", 3, { prompt: "B" })])).toBe("");
+  });
+  it("reports forgetting and transfer from spaced attempts only", () => {
+    const events = [first, sample("one", "2026-01-03", 1), sample("one", "2026-01-04"), sample("one", "2026-01-12", 3, { variant: true }), sample("one", "2026-02-12", 1, { variant: true })];
+    expect(summarize([t], events, "2026-02-12")).toMatchObject({ recalls: 2, lost: 1, transfers: 2, passed: 1, verified: 0 });
+    const line = trend([t], events, "2026-02-12", 32);
+    expect([line[0].verified, line.at(-1)!.verified]).toEqual([1, 0]);
+  });
+});
+
+/* ───────── 长期模拟 ───────── */
+
+const course = [
+  ...Array.from({ length: 53 }, (_, i) => topic(`n${i}`, "note", [], { group: `g${i % 9}` })),
+  ...Array.from({ length: 38 }, (_, i) => topic(`t${i}`, undefined, [], {
+    group: `x${i % 13}`, rank: i < 25 ? "P0" : i < 36 ? "P1" : "P2", initial: i % 5 === 0 ? 1 : i % 3 ? null : 2,
+  })),
+];
+function run(days: number, busy: boolean, grade: (id: string, day: number, variant: boolean) => number) {
+  const events: ActivityEvent[] = [], minutes: number[] = [];
+  for (let d = 0; d < days; d++) {
+    const date = addDays("2026-03-01", d), slots = daily(course, events, date, busy);
+    minutes.push(slots.reduce((n, s) => n + s.minutes, 0));
+    const names = slots.flatMap(s => s.topic?.id ?? []);
+    expect(new Set(names).size).toBe(names.length);
+    for (const s of slots) if (s.topic) {
+      const variant = evidence(s.topic, events, date).variant;
+      events.push(sample(s.topic.id, date, grade(s.topic.id, d, variant), { slot: s.slot, variant }));
+    }
+  }
+  return { events, minutes, seen: new Set(events.map(e => e.id)) };
+}
+const projects = course.filter(isProject), core = projects.filter(t => t.rank === "P0");
+
+describe("long run", () => {
+  it("covers every P0 branch and thirty new notes in thirty standard days", () => {
+    for (const score of [0, 1, 2, 3]) {
+      const { seen, minutes } = run(30, false, () => score);
+      // 一直答错的人会反复补强；此时仍不能有任何 P0 被完全饿死
+      expect(core.filter(t => !seen.has(t.id)).map(t => t.id)).toEqual([]);
+      expect([...seen].filter(id => id!.startsWith("n")).length).toBeGreaterThanOrEqual(30);
+      expect(Math.max(...minutes)).toBeLessThanOrEqual(45);
+    }
+  });
+  it("does not starve branches in light mode or for a learner stuck at two points", () => {
+    const { seen, minutes } = run(60, true, () => 2);
+    expect(projects.filter(t => t.rank !== "P2" && !seen.has(t.id)).map(t => t.id)).toEqual([]);
+    expect(Math.max(...minutes)).toBeLessThanOrEqual(20);
+  });
+  it("reaches the maintenance threshold and then gives project time back", () => {
+    const { events } = run(120, false, () => 3);
+    const end = addDays("2026-03-01", 120);
+    expect(core.every(t => evidence(t, events, end).verified)).toBe(true);
+    expect(readiness(course, events, end).ready).toBe(false);
+    const mocks = [1, 2].flatMap(n => core.slice(n * 5, n * 5 + 5).map(t => sample(t.id, addDays(end, -n), 3, { slot: "mock" })));
+    const all = [...events.filter(e => !mocks.some(m => m.id === e.id && m.date === e.date)), ...mocks];
+    expect(readiness(course, all, end).ready).toBe(true);
+    const slots = daily(course, all, end, false);
+    expect(slots.filter(s => s.topic && isProject(s.topic))).toEqual([]);
+    expect(slots.reduce((n, s) => n + s.minutes, 0)).toBeLessThanOrEqual(45);
+  });
 });

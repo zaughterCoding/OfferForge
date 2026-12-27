@@ -7,7 +7,10 @@
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
-$appId = "OfferForge.App"   # 与 launcher.pyw 里的 APP_ID 保持一致
+# 有 instance.json 时是与原版并存的第二份：换 ID 和名称，不动原版的快捷方式
+$second = Test-Path (Join-Path $root "instance.json")
+$name = if ($second) { "OfferForge 学习计划" } else { "OfferForge" }
+$appId = if ($second) { "OfferForge.Study" } else { "OfferForge.App" }   # 与 launcher.pyw 里的 APP_ID 保持一致
 $icon = Join-Path $root "assets\offerforge.ico"
 $launcher = Join-Path $root "launcher.pyw"
 
@@ -84,14 +87,14 @@ public static class ShortcutMaker {
 }
 "@
 
-$startMenu = [Environment]::GetFolderPath("Programs")
+$menu = [Environment]::GetFolderPath($(if ($second) { "Desktop" } else { "Programs" }))
 $open = @{ args = "`"$launcher`""; desc = "打开 OfferForge 求职与成长工作台"; id = $appId }
-$stop = @{ args = "`"$launcher`" --stop"; desc = "停止 OfferForge 后台服务"; id = "OfferForge.Stop" }
+$stop = @{ args = "`"$launcher`" --stop"; desc = "停止 $name 后台服务"; id = "$appId.Stop" }
 
 foreach ($item in @(
-    @{ path = Join-Path $root "OfferForge.lnk"; cfg = $open },
-    @{ path = Join-Path $startMenu "OfferForge.lnk"; cfg = $open },
-    @{ path = Join-Path $root "停止 OfferForge.lnk"; cfg = $stop })) {
+    @{ path = Join-Path $root "$name.lnk"; cfg = $open },
+    @{ path = Join-Path $menu "$name.lnk"; cfg = $open },
+    @{ path = Join-Path $root "停止 $name.lnk"; cfg = $stop })) {
   [ShortcutMaker]::Create($item.path, $pyw, $item.cfg.args, $root, $icon, $item.cfg.desc, $item.cfg.id)
   Write-Host "已生成 $($item.path)"
 }

@@ -38,10 +38,11 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 from git_sync import GitSyncManager
+from instance import HOME, apply as apply_instance
 
 ROOT = Path(__file__).resolve().parent
-CONFIG_PATH = ROOT / "config.json"
-SECRETS_PATH = ROOT / "secrets.json"
+CONFIG_PATH = HOME / "config.json"
+SECRETS_PATH = HOME / "secrets.json"
 
 DEFAULT_CONFIG = {
     "notesDir": str(ROOT / "notes" / "questions"),
@@ -63,6 +64,8 @@ def load_config(args: argparse.Namespace) -> dict:
                 break
         except (OSError, ValueError):
             continue
+    if CONFIG_PATH == HOME / "config.json":
+        config = apply_instance(config)
     if args.notes:
         config["notesDir"] = args.notes
     if args.port:
@@ -919,7 +922,7 @@ class ActivityLog:
             return {"since": self.data.get("since", ""), "events": list(self.data["events"])}
 
 
-PROJECTS_PATH = ROOT / "projects.json"
+PROJECTS_PATH = HOME / "projects.json"
 ASSET_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".html"}
 ASSET_SKIP_DIRS = {"walkthrough", "node_modules", ".git"}
 

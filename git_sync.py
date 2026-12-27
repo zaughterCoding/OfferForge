@@ -13,12 +13,15 @@ from datetime import datetime
 from fnmatch import fnmatch
 from pathlib import Path, PurePosixPath
 
+from instance import peer_request
+
 
 DEFAULTS = {
     "enabled": True, "repoDir": "", "watchScope": "notes", "remote": "origin", "branch": "",
     "pullOnStart": True, "autoPush": True, "pollSeconds": 3.0,
     "debounceSeconds": 8.0, "reviewDebounceSeconds": 3.0,
     "remotePollSeconds": 300.0, "watchGlobs": ["*.md"], "checkAppUpdate": True,
+    "peerPort": 0,
 }
 ANCHOR = re.compile(r'<a id="([^"]+)"></a>')
 REVIEW = "- 复习："
@@ -399,6 +402,25 @@ class GitSyncManager:
             return
         self.info.update(enabled=True, state="idle", lastAction="笔记同步已就绪")
 
+    def _delegated(self) -> bool:
+        """另一份 OfferForge 正在同步同一个仓库时，这里只读写文件，提交和推送都交给它。"""
+        port = self.options.get("peerPort")
+        health = peer_request(int(port), "/api/health") if port else None
+        return bool(health and health.get("app") in ("OfferForge", "OfferLib") and health.get("pid") != os.getpid())
+
+    def _ask_peer(self, action: str, result: dict) -> dict:
+        reply = peer_request(int(self.options["peerPort"]), f"/api/sync/{action}", post=True, timeout=60)
+        if reply is None:
+            return dict(result, ok=False, message="原版 OfferForge 没有响应同步请求，稍后会重试")
+        ok = bool(reply.get("ok"))
+        # 原版已处理这批改动；失败时保留待推送状态，等它退出后由这里接手
+        self.info.update(lastAction="由原版 OfferForge 同步：" + str(reply.get("message", "")),
+                         lastError="" if ok else str(reply.get("error", "")), state="idle" if ok else "error")
+        if ok and action == "push":
+            self.review_pending = False
+            self.info["pendingChanges"] = False
+        return {key: reply.get(key, value) for key, value in result.items()}
+
     def git(self, *args: str, check: bool = True) -> subprocess.CompletedProcess:
         return _git(self.repo, *args, check=check)
 
@@ -606,6 +628,8 @@ class GitSyncManager:
         with self.lock:
             if not self.info["enabled"]:
                 return dict(result, ok=False, message=self.info["lastAction"], error=self.info["reason"])
+            if self._delegated():
+                return self._ask_peer("pull", result)
             try:
                 self._check_branch()
                 self.ahead, behind = self._fetch()
@@ -633,6 +657,8 @@ class GitSyncManager:
         with self.lock:
             if not self.info["enabled"]:
                 return dict(result, ok=False, message=self.info["lastAction"], error=self.info["reason"])
+            if self._delegated():
+                return self._ask_peer("push", result)
             try:
                 self._check_branch()
                 result["committed"] = self._commit(self._dirty())
@@ -710,6 +736,11 @@ class GitSyncManager:
                     self.snapshot = snapshot
                     self._pending()
                 delay = self.options["reviewDebounceSeconds" if self.review_pending else "debounceSeconds"]
+                if self.options.get("peerPort") and self._delegated():
+                    # 原版自己会监视文件并推送；这里只记下有改动，等它退出后再接手核对
+                    last_pull = now
+                    self.info.update(state="idle", lastAction="由正在运行的原版 OfferForge 同步")
+                    continue
                 if self.info["pendingChanges"] or self.ahead:
                     if self.options["autoPush"] and now >= max(self.changed_at + delay, self.retry_at):
                         self.sync_push(reason="auto")

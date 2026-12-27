@@ -482,8 +482,11 @@ async function pushActivity(): Promise<void> {
       state.activity = mergeActivityData(state.activity, merged);
       await idbSet(activityKey(), state.activity).catch(() => undefined);
       return;
-    } catch {
-      if (attempt === 2) return;
+    } catch (error) {
+      if (attempt === 2 || !navigator.onLine) {
+        toast(navigator.onLine ? `学习记录已存在本机，同步失败：${errText(error)}` : "离线中，学习记录已存在本机，联网后自动同步", "warn");
+        return;
+      }
     }
   }
 }
