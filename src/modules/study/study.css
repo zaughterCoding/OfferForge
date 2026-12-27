@@ -37,17 +37,31 @@
 .sf-connect .btn{display:inline-flex;text-decoration:none}
 
 /* 今日 */
-.sf-hero{display:grid;grid-template-columns:1fr auto;gap:16px 20px;padding:26px}
-.sf-hero h2{font-size:var(--fs-xl)}
-.sf-hero>div:first-child{min-width:0}
-.sf-hero>.btn{grid-column:1;justify-self:start;min-width:132px}
-.sf-hero>.btn+.btn{grid-column:2}
-.sf-count{text-align:right;color:var(--text-3);font-size:var(--fs-sm);white-space:nowrap}
-.sf-count strong{font-size:calc(38px*var(--font-scale));line-height:1;font-weight:640;color:var(--text);margin-right:4px}
-.sf-budget{grid-column:1/-1;display:flex;gap:4px}
-.sf-budget i{height:8px;border-radius:4px;background:var(--surface-3)}
-.sf-budget .done{background:var(--verified)}
-.sf-budget .next{background:var(--accent)}
+.sf{--新学:#68e4cd;--回忆:#8cb5ff;--项目:#ffc27a;--纠错:#d3acff}
+.sf-head small,.sf-hero small{font:600 var(--fs-xs) var(--font-mono);letter-spacing:1px;color:var(--accent)}
+.sf .sf-box,.sf-hero{border-radius:19px}
+.sf-hero{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:18px;padding:26px 28px;
+  background:radial-gradient(ellipse at 95% 10%,#255c64,transparent 57%),linear-gradient(120deg,#13203b,#192c49);color:white;border-color:#37506b}
+.sf-hero small{color:#83ead6}
+.sf-hero h2{font-size:1.6em;margin:10px 0 4px;line-height:1.4;color:white;text-wrap:balance}
+.sf-hero p,.sf-legend{color:#cbd9ed;font-variant-numeric:tabular-nums}
+.sf .sf-hero .btn.primary{background:#68e4cd;color:#0c3040;font-weight:700;margin-top:16px;padding:10px 21px;border:none;min-height:44px}
+.sf .sf-hero .btn.primary:hover{background:#9cf1dd}
+.sf-ring,.sf-ring div{border-radius:50%;display:flex;align-items:center;justify-content:center}
+.sf-ring{width:clamp(120px,12vw,158px);aspect-ratio:1;padding:11px}
+.sf-ring div{background:#1a3046;width:100%;height:100%;flex-direction:column;font-size:12px;color:#cad8ee}
+.sf-ring b{font-size:46px;line-height:1.15;color:white;letter-spacing:-2px}
+.sf-legend{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px;grid-column:1/-1;border-top:1px solid #ffffff27;padding-top:14px;font-size:var(--fs-sm)}
+.sf-legend span:before{content:"";display:inline-block;width:8px;height:8px;border-radius:3px;background:var(--tone);margin-right:6px}
+.sf .sf-next{margin:0 0 16px;padding:0 4px;overflow-wrap:anywhere}
+.sf-tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(22px,1fr));gap:5px;margin:16px 0}
+.sf .sf-tiles button.sf-dot{width:100%;height:auto;aspect-ratio:1;min-height:22px;padding:0;background:var(--c,var(--idle));border-radius:5px}
+.sf .sf-tiles button.diagnosed{background:transparent}
+.sf .sf-tiles button:hover{outline:2px solid var(--accent);outline-offset:1px}
+.sf-progress{display:grid;grid-template-columns:1fr 30% auto;gap:10px;align-items:center;margin-top:12px;color:var(--text-2);font-size:var(--fs-sm)}
+.sf-progress progress{width:100%;height:7px;accent-color:var(--verified)}
+.sf-progress span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sf-tag:not(.done){background:color-mix(in srgb,var(--tone) 19%,var(--surface));color:color-mix(in srgb,var(--tone) 40%,var(--text))}
 .sf-list{margin-top:8px}
 .sf .sf-row,.sf .sf-branch{display:flex;align-items:center;gap:14px;width:100%;padding:13px 0;border-top:1px solid var(--border)}
 .sf-list .sf-row:first-child{border-top:0}
@@ -159,8 +173,15 @@
 .sf .sf-tabs button{padding:11px 2px}
 .sf-box{padding:16px;margin-bottom:12px}
 .sf-hero{padding:18px 16px;margin-bottom:12px;gap:14px}
-.sf-hero>.btn{grid-column:1/-1;width:100%;min-height:46px}
-.sf-hero>.btn+.btn{grid-column:1/-1}
+.sf-hero h2{font-size:1.22em}
+.sf-hero small,.sf-head small{font-size:10px;letter-spacing:.4px}
+.sf-hero p,.sf-legend{font-size:12px}
+.sf-ring{width:clamp(78px,24vw,115px);padding:7px}
+.sf-ring b{font-size:31px}
+.sf-legend span:before{margin-right:4px}
+.sf .sf-row{gap:9px}
+.sf .sf-head .sf-seg button{padding:8px}
+.sf-tiles{grid-template-columns:repeat(auto-fill,minmax(26px,1fr))}
 .sf-overview .sf-stats strong{font-size:calc(21px*var(--font-scale))}
 .sf-stats:not(.two){gap:10px}
 .sf-stats:not(.two):has(em){grid-template-columns:1fr 1fr}

@@ -108,7 +108,7 @@ export const snapshotOf = (events: readonly ActivityEvent[], today: string) =>
   events.find(e => e.type === "plan" && e.date === today && e.plan)?.plan;
 
 /** 只读今天之前的记录来选题，所以当天评分、刷新、换设备都不会改变结果 */
-function choose(topics: readonly Topic[], events: readonly ActivityEvent[], today: string) {
+function candidates(topics: readonly Topic[], events: readonly ActivityEvent[], today: string) {
   const past = events.filter(e => e.date < today);
   const study = attempts(past);
   const origin = study.reduce((m, e) => e.date < m ? e.date : m, today);
@@ -131,8 +131,27 @@ function choose(topics: readonly Topic[], events: readonly ActivityEvent[], toda
     if (t.links.some(k => recentLinks.has(k))) urgency -= 1;
     return { t, order, ...info, seen: !!info.last || !!t.card && !old.isNew, prior: !old.isNew, ready: !due || due <= today, urgency };
   });
-  type Item = typeof list[number];
-  const byUrgency = (a: Item, b: Item) => b.urgency - a.urgency || a.order - b.order;
+  return { list, past, byId };
+}
+
+type Item = ReturnType<typeof candidates>["list"][number];
+const byUrgency = (a: Item, b: Item) => b.urgency - a.urgency || a.order - b.order;
+
+export function nextExtra(topics: readonly Topic[], events: readonly ActivityEvent[], today: string) {
+  const { list, byId } = candidates(topics, events, today);
+  // 轻量模式也保留标准清单，切换时不把加练算成必做任务。
+  const reserved = new Set(daily(topics, events, today, false).map(s => s.topic?.id));
+  for (const e of events) {
+    if (e.date === today && e.type === "study" && e.study && !e.study.undone && e.study.slot !== "initial") reserved.add(e.id);
+  }
+  const blocked = new Set([...reserved].flatMap(id => id ? [id, ...(byId.get(id)?.links ?? [])] : []));
+  const candidate = list.filter(x => x.ready && ![x.t.id, ...x.t.links].some(k => blocked.has(k)))
+    .sort((a, b) => Number(b.weak) - Number(a.weak) || Number(b.seen) - Number(a.seen) || byUrgency(a, b))[0];
+  return candidate?.t;
+}
+
+function choose(topics: readonly Topic[], events: readonly ActivityEvent[], today: string) {
+  const { list, past } = candidates(topics, events, today);
   const used = new Set<string>(), groups = new Set<string>();
   const picked: Record<string, string> = {};
   const pick = (slot: SlotId, ...tiers: Item[][]) => {

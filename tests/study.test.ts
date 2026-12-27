@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  daily, evidence, nextVariant, readiness, snapshot, summarize, trend, INITIAL, isProject, type Slot, type Topic,
+  daily, nextExtra, evidence, nextVariant, readiness, snapshot, summarize, trend, INITIAL, isProject, type Slot, type Topic,
 } from "../src/modules/study/plan";
 import { addDays, mergeActivityData, type ActivityEvent, type StudyResult } from "../src/core";
 
@@ -173,5 +173,19 @@ describe("long run", () => {
     const slots = daily(course, all, end, false);
     expect(slots.filter(s => s.topic && isProject(s.topic))).toEqual([]);
     expect(slots.reduce((n, s) => n + s.minutes, 0)).toBeLessThanOrEqual(45);
+  });
+});
+
+describe("extra practice", () => {
+  const base = [topic("p"), topic("q"), topic("a", undefined, ["shared"]), topic("b", undefined, ["shared"]), topic("c")];
+  it("reserves both daily modes and excludes related or skipped questions", () => {
+    expect(nextExtra(base, [], day)?.id).toBe("a");
+    const events = [sample("a", day)];
+    expect(nextExtra(base, events, day)?.id).toBe("c");
+    expect(nextExtra(base, [...events, sample("c", day, -1, { skipped: true })], day)).toBeUndefined();
+    expect(nextExtra(base, [sample("a", day, 2, { undone: true })], day)?.id).toBe("a");
+  });
+  it("does not bring a future recall forward", () => {
+    expect(nextExtra([topic("a")], [sample("a", addDays(day, -1))], day)).toBeUndefined();
   });
 });

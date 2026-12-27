@@ -1,4 +1,4 @@
-const VERSION = "offerforge-shell-v4";
+const VERSION = "offerforge-shell-v5";
 
 self.addEventListener("install", (event) => {
   // 首次打开就把页面和它引用的脚本、样式存好，否则要第二次访问之后才能离线打开

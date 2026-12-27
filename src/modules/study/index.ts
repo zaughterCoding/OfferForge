@@ -2,7 +2,7 @@ import { addDays, daysBetween, render, todayStr, idbGet, idbSet, type ActivityEv
 import { confirmDialog, debounce, errText, esc, ICONS, llmOrToast, type ModuleMount } from "../../shell/shell";
 import { startBrowserSpeech, startCompanionAsr, type Recorder } from "../questions/cards";
 import {
-  attempts, CAUSES, daily, evidence, GAP, INITIAL, isProject, keyOf, nextVariant, pool, readiness, snapshot, STATE_LABEL, summarize, trend,
+  attempts, CAUSES, daily, evidence, GAP, INITIAL, isProject, keyOf, nextVariant, nextExtra, pool, readiness, snapshot, STATE_LABEL, summarize, trend,
   type Plan, type Slot, type State, type Topic,
 } from "./plan";
 import { explain, gradeAnswer, gradingPoints, makeVariant, suggest } from "./ai";
@@ -82,7 +82,7 @@ export const mountStudy: ModuleMount = (root, ctx) => {
 
   /* ───────── 公共片段 ───────── */
 
-  const head = (title: string, extra = "") => `<header class="sf-head"><div><small>${today.replaceAll("-", ".")}</small><h1>${esc(title)}</h1></div>${extra}</header>
+  const head = (title: string, extra = "") => `<header class="sf-head"><div><small>OFFERFORGE　/　${today.replaceAll("-", ".")}</small><h1>${esc(title)}</h1></div>${extra}</header>
     <nav class="sf-tabs">${TABS.map(([k, v]) => btn("page:" + k, v, page === k ? "sel" : "", page === k ? 'aria-current="page"' : "")).join("")}</nav>
     ${status ? `<p class="sf-note">${esc(status)}</p>` : ""}`;
   const legend = () => `<div class="sf-key">${STATES.map(s => `<span>${dot(s)}${STATE_LABEL[s]}</span>`).join("")}</div>`;
@@ -110,30 +110,54 @@ export const mountStudy: ModuleMount = (root, ctx) => {
     if (s.slot === "new") return `${where} · 还没学过`;
     return `${where} · ${a.last ? "到期回忆" : t.card ? "旧题抽查" : a.initial === null ? "从未测过" : "初诊待核实"}`;
   }
+  const tiles = (ts: Topic[]) => `<div class="sf-tiles">${ts.map(t => {
+    const a = info(t), label = esc(t.title + " · " + STATE_LABEL[a.state]);
+    return btn("topic:" + t.id, "", "sf-dot " + a.state, `aria-label="${label}" title="${label}"`);
+  }).join("")}</div>`;
+  const extraTopic = () => nextExtra(topics(), all(), today);
   function todayPage(): string {
     const slots = tasks(), done = slots.filter(s => s.done).length, next = slots.find(s => !s.done);
     const budget = busy ? 20 : 45, spentEvents = log().filter(e => e.date === today);
-    const spent = minutesOf(spentEvents), over = spent >= budget;
+    const seconds = spentEvents.reduce((n, e) => n + e.study!.seconds, 0);
+    const extra = spentEvents.filter(e => e.study!.slot === "extra" && !e.study!.skipped).length;
     const p = summarize(projects(), all(), today), b = summarize(notes(), all(), today);
-    const title = !next ? "今天的计划完成了" : over ? "时间到了，今天到这里" : done ? "继续下一项" : next.slot === "new" ? "从新知识开始" : "开始今天的练习";
-    const note = !next || over ? "没做完的不会累积到明天。" : `${taskName(next)}`;
+    const bonus = !next && extraTopic();
+    const title = next ? seconds >= budget * 60 ? "已达目标，按需继续" : done ? "继续今天的练习" : next.slot === "new" ? "先学新知，再练薄弱点" : "从今天的复习开始"
+      : bonus ? "计划完成，还想再练吗？" : "今天的计划完成了";
+    const parts = [...new Set(slots.map(s => s.label))].map(label => ({
+      label, minutes: slots.filter(s => s.label === label).reduce((n, s) => n + s.minutes, 0),
+    }));
+    const total = parts.reduce((n, s) => n + s.minutes, 0);
+    let angle = 0;
+    const arcs = parts.map(s => {
+      const start = angle;
+      angle += s.minutes * 360 / total;
+      return `var(--${s.label}) ${start + 1}deg ${angle - 1}deg`;
+    });
     return `${head("今日学习", `<div class="sf-seg" role="group" aria-label="今日时长">${btn("mode:std", "45 分钟", busy ? "" : "sel")}${btn("mode:busy", "20 分钟", busy ? "sel" : "")}</div>`)}
     ${connect()}
     <div class="sf-grid"><div>
-      <section class="sf-hero"><div><h2>${title}</h2><p>${esc(note)}</p></div>
-        <div class="sf-count"><strong>${spent}</strong><span>/ ${budget} 分钟</span></div>
-        <div class="sf-budget" aria-hidden="true">${slots.map(s => `<i class="${s.done ? "done" : s === next ? "next" : ""}" style="flex:${s.minutes}"></i>`).join("")}</div>
-        ${next && !over ? btn("slot:" + next.slot, done ? "继续" : "开始", "btn primary") : btn("page:report", "看本周记录", "btn")}
-        ${next && over ? btn("slot:" + next.slot, "还想再做一项", "btn ghost") : ""}</section>
+      <section class="sf-hero"><div><small>DAILY PLAN　/　${busy ? "轻量" : "标准"}模式</small><h2>${title}</h2>
+        <p>进度 ${done}/${slots.length} 项 · 已用 ${clockText(seconds)}${extra ? " · 加练 " + extra + " 题" : ""}</p>
+        ${next ? btn("slot:" + next.slot, (done ? "继续学习" : "开始学习") + "　→", "btn primary")
+          : bonus ? btn("bonus", "再练一题　→", "btn primary") : btn("page:report", "看本周记录", "btn primary")}
+      </div>
+      <div class="sf-ring" style="background:conic-gradient(${arcs.join(",") || "#37506b 0deg 360deg"})"><div><b>${budget}</b>分钟目标</div></div>
+      <div class="sf-legend">${parts.map(s => `<span style="--tone:var(--${s.label})">${s.label} ${s.minutes}′</span>`).join("")}</div></section>
+      ${bonus ? `<p class="sf-next">加练推荐 · ${esc(bonus.group)} · ${esc(brief(bonus.title))}</p>` : !next ? '<p class="sf-next">今天没有更多符合间隔要求的题目了。</p>' : ""}
       <section class="sf-box"><div class="sf-flex"><h2>今日清单</h2><span>${done} / ${slots.length}</span></div>
         <div class="sf-list">${slots.map(s => btn(s.done ? (s.topic ? "topic:" + s.topic.id : "page:report") : "slot:" + s.slot,
-          `<span class="sf-tag ${s.done ? "done" : ""}">${s.done ? s.done.study!.skipped ? "跳过" : "完成" : s.label}</span>
+          `<span style="--tone:var(--${s.label})" class="sf-tag ${s.done ? "done" : ""}">${s.done ? s.done.study!.skipped ? "跳过" : "完成" : s.label}</span>
            <span class="sf-copy"><b>${esc(taskName(s))}</b><em>${esc(reason(s))}</em></span><span class="sf-min">${s.minutes} 分</span>`, "sf-row" + (s.done ? " finished" : ""))).join("")}</div></section>
     </div><aside>
       ${p.total ? `<section class="sf-box"><div class="sf-flex"><h2>${esc(plan.name)}</h2>${btn("page:mastery", "详情", "link")}</div>
-        <div class="sf-stats two">${stat(`${p.verified}/${p.p0}`, "P0 已验证")}${stat(`${p.tested}/${p.total}`, "正式测过")}</div>${bar(projects())}${legend()}</section>
+        <div class="sf-stats two">${stat(`${p.verified}/${p.p0}`, "P0 已验证")}${stat(`${p.tested}/${p.total}`, "正式测过")}</div>${tiles(projects())}${legend()}</section>
       <section class="sf-box"><div class="sf-flex"><h2>八股</h2>${btn("page:basic", "全部", "link")}</div>
-        <div class="sf-stats two">${stat(`${b.tested}/${b.total}`, "学过")}${stat(b.weak, "待补强")}</div>${bar(notes())}</section>`
+        <div class="sf-stats two">${stat(`${b.tested}/${b.total}`, "学过")}${stat(b.weak, "待补强")}</div>${bar(notes())}
+        ${[...new Set(notes().map(t => t.group))].map(g => {
+          const rows = notes().filter(t => t.group === g), n = rows.filter(t => info(t).last).length;
+          return `<div class="sf-progress"><span>${esc(g)}</span><progress max="${rows.length}" value="${n}"></progress>${n}/${rows.length}</div>`;
+        }).join("")}</section>`
         : `<section class="sf-box"><h2>还没有学习地图</h2><p>在知识库里放一份 meta/study-plan.json，就能按知识分支跟踪掌握度。没有它也能从题库限量选题。</p></section>`}
       <p class="sf-foot"><a href="#/cards">打开原卡片复习</a></p>
     </aside></div>`;
@@ -148,7 +172,7 @@ export const mountStudy: ModuleMount = (root, ctx) => {
     if (!ts.length) return head(page === "project" ? "项目地图" : "后端八股") + connect() + `<section class="sf-box"><p>知识库里还没有对应的分支。</p></section>`;
     const show = (t: Topic) => !filter || info(t).state === filter;
     return `${head(page === "project" ? plan.name + " 项目地图" : "后端八股")}
-      <section class="sf-box sf-overview"><div class="sf-stats">${stat(`${s.tested}/${s.total}`, page === "project" ? "正式测过" : "学过")}${stat(s.verified, "已验证")}${stat(s.weak, "待补强")}${stat(groups.length, "主题")}</div>${bar(ts)}
+      <section class="sf-box sf-overview"><div class="sf-stats">${stat(`${s.tested}/${s.total}`, page === "project" ? "正式测过" : "学过")}${stat(s.verified, "P0 已验证")}${stat(s.weak, "待补强")}${stat(groups.length, "主题")}</div>${page === "project" ? tiles(ts) : bar(ts)}
         <div class="sf-filter">${btn("filter:", "全部 " + ts.length, filter ? "" : "sel")}${STATES.map(k => {
           const n = ts.filter(t => info(t).state === k).length;
           return n || filter === k ? btn("filter:" + k, `${dot(k)}${STATE_LABEL[k]} ${n}`, filter === k ? "sel" : "") : "";
@@ -406,7 +430,7 @@ export const mountStudy: ModuleMount = (root, ctx) => {
     const el = root.querySelector<HTMLElement>("#sf-clock");
     if (!el || !practice) return;
     const s = Math.floor((Date.now() - practice.start) / 1000), max = practice.minutes * 60;
-    el.textContent = clockText(s) + (max ? s >= max ? "，时间到了" : ` / ${clockText(max)}` : "");
+    el.textContent = clockText(s) + (max ? s >= max ? "，已达建议时长" : ` / ${clockText(max)}` : "");
   }
   root.onclick = e => {
     const el = (e.target as Element).closest<HTMLElement>("[data-action]");
@@ -420,6 +444,7 @@ export const mountStudy: ModuleMount = (root, ctx) => {
     else if (act === "week") { week = Math.max(0, week + Number(val)); draw(); }
     else if (act === "topic") { detail = val; back = page; go("topic"); }
     else if (act === "back") go(back);
+    else if (act === "bonus") { const t = extraTopic(); if (t) open(t, "extra"); else draw(); }
     else if (act === "slot") { const s = tasks().find(s => s.slot === val); if (s) open(s.topic, val); }
     else if (act === "practice") open(topics().find(t => t.id === val), tasks().find(s => s.topic?.id === val)?.slot || "extra");
     else if (act === "initial") void adjust(val);
