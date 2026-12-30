@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  daily, nextExtra, evidence, nextVariant, readiness, snapshot, summarize, trend, INITIAL, isProject, type Slot, type Topic,
+  daily, nextExtra, evidence, nextVariant, readiness, snapshot, summarize, trend, INITIAL, isProject, projectGroups, noteSection, type Slot, type Topic,
 } from "../src/modules/study/plan";
 import { addDays, mergeActivityData, type ActivityEvent, type StudyResult } from "../src/core";
 
@@ -187,5 +187,43 @@ describe("extra practice", () => {
   });
   it("does not bring a future recall forward", () => {
     expect(nextExtra([topic("a")], [sample("a", addDays(day, -1))], day)).toBeUndefined();
+  });
+});
+
+describe("separate study maps", () => {
+  const rows = ["A","A","B","B"].map((project, i) => topic("t"+i, undefined, [], { project }));
+  it("keeps initial evidence, note progress and denominators separate", () => {
+    const groups = projectGroups([...rows, topic("basics", "notes")]);
+    const events = [sample("t0", day), sample("basics", day)];
+    expect(groups.map(g => [g.name, summarize(g.rows, events, day).tested, g.rows.length]))
+      .toEqual([["A",1,2],["B",0,2]]);
+    expect(projectGroups([topic("legacy")], "Existing")[0].name).toBe("Existing");
+  });
+  it("prefers different available projects without adding slots", () => {
+    const plans = daily(rows, [], day, false);
+    expect(plans.filter(s => s.topic).map(s => s.topic?.project)).toEqual(["A","B"]);
+    expect(daily(rows, [], day, true).filter(s => s.topic)).toHaveLength(1);
+  });
+  it("keeps nested headings inside AI notes and ends at the next peer", () => {
+    const doc = "## AI-01 first\r\n### 答案\r\nbody\r\n## AI-02 second";
+    expect(noteSection(doc, "AI-01")).toBe("AI-01 first\n### 答案\nbody");
+    expect(noteSection("### A-01 one\n#### more\ncontent\n## end","A-01")).toContain("content");
+    expect(noteSection(doc,"AI-0")).toBe("");
+  });
+});
+
+describe("independent project readiness", () => {
+  it("does not combine mock scores across projects or rest the other project", () => {
+    const core = ["A","B"].flatMap(project => Array.from({ length: 5 }, (_, i) =>
+      topic(project+i, undefined, [], { project })));
+    const end = "2026-02-15";
+    const history = core.slice(0,5).flatMap(t => [
+      sample(t.id,"2026-01-01"),sample(t.id,"2026-01-10",3,{variant:true}),
+      sample(t.id,"2026-02-03",3,{slot:"mock"}),sample(t.id,"2026-02-14",3,{slot:"mock"}),
+    ]);
+    const [a,b] = projectGroups(core);
+    expect(readiness(a.rows,history,end).ready).toBe(true);
+    expect(readiness(b.rows,history,end).ready).toBe(false);
+    expect(daily(core,history,end,false).filter(x => x.topic).map(x => x.topic!.project)).toEqual(["B","B"]);
   });
 });

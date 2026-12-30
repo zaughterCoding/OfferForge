@@ -196,3 +196,12 @@
 .sf-content{max-height:52vh}
 .sf-mock{flex-wrap:wrap}.sf-mock .sf-copy{flex-basis:100%}
 }
+
+/* Keep the scope visible while switching between the atlas and mastery. */
+.sf-switch{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(145px,45%),1fr));gap:10px;margin:0 0 16px}
+.sf .sf-switch button{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;padding:13px 16px;border-radius:14px;background:var(--surface);border:1px solid var(--border);text-align:left;overflow-wrap:anywhere}
+.sf .sf-switch button.sel{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}
+.sf-switch span{color:var(--text-2);font-size:var(--fs-sm);font-variant-numeric:tabular-nums}
+.sf-catalog{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:16px}
+.sf-catalog select{font:inherit;font-size:var(--fs-sm);background:var(--surface-2);color:var(--text);border:1px solid var(--border);padding:9px 12px;border-radius:10px;max-width:100%}
+@media(max-width:520px){.sf .sf-switch button{flex-direction:column;align-items:flex-start;padding:10px 12px;gap:2px}.sf-catalog select{width:100%}}

@@ -2,11 +2,34 @@ import { addDays, daysBetween, schedule, isCardable, type ActivityEvent, type Qu
 
 export interface Topic {
   id: string; group: string; title: string; links: string[]; rank: string;
-  path?: string; follow?: string[]; merged?: string[]; initial?: number | null; variant?: string; variants?: string[];
+  project?: string; track?: string; path?: string; follow?: string[]; merged?: string[]; initial?: number | null; variant?: string; variants?: string[];
   card?: Question; prior?: Question[];
 }
 export interface Plan { name: string; topics: Topic[] }
 export const isProject = (t: Topic) => !t.path && !t.card;
+export function projectGroups(topics: readonly Topic[], fallback = "项目") {
+  const groups = new Map<string, Topic[]>();
+  for (const t of topics.filter(isProject)) {
+    const key = t.project?.trim() || fallback;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key)!.push(t);
+  }
+  return [...groups].map(([name, rows]) => ({ name, rows }));
+}
+
+export function noteSection(text: string, id: string) {
+  const lines = text.split(/\r?\n/);
+  const start = lines.findIndex(line => /^#{2,4}\s/.test(line) && line.split(/\s+/)[1] === id);
+  if (start < 0) return "";
+  const depth = lines[start].indexOf(" ");
+  let end = start + 1;
+  for (; end < lines.length; end++) {
+    const h = /^(#{1,4})\s/.exec(lines[end]);
+    if (h && h[1].length <= depth) break;
+  }
+  return lines.slice(start, end).join("\n").replace(/^#+\s+/, "").trim();
+}
+
 export const keyOf = (q: Question) => (q.sourceId || q.id).replace(/^(项目|真题)-/, "");
 
 export const CAUSES = ["概念记混", "因果断链", "边界遗漏", "细节遗忘", "表达不清"];
@@ -176,14 +199,21 @@ function choose(topics: readonly Topic[], events: readonly ActivityEvent[], toda
   // 回忆：笔记分支与未归入地图的面经卡片轮流优先，轻量模式只有 old1 也能轮到两边
   const recall = notes.filter(x => x.last).sort(byUrgency), bank = cards.filter(x => x.seen).sort(byUrgency);
   const flip = daysBetween("2026-01-01", today) % 2 !== 0;
-  const projects = list.filter(x => isProject(x.t)).sort(byUrgency);
-  // 达到降频条件后，项目每周只抽一次，名额让给八股
-  const rested = readiness(topics, past, today).ready &&
-    projects.some(x => x.last && daysBetween(x.last.date, today) < GAP);
+  // 降频只影响达标的项目，另一项目继续正常抽题。
+  const resting = new Set<string>();
+  for (const { rows } of projectGroups(topics)) {
+    if (readiness(rows, past, today).ready && rows.some(t => {
+      const last = evidence(t, past, today).last;
+      return last && daysBetween(last.date, today) < GAP;
+    })) rows.forEach(t => resting.add(t.id));
+  }
+  const projects = list.filter(x => isProject(x.t) && !resting.has(x.t.id)).sort(byUrgency);
   pick("old1", ...(flip ? [bank, recall] : [recall, bank]));
   pick("old2", ...(flip ? [recall, bank] : [bank, recall]));
-  pick("project1", ...(rested ? [recall, bank] : [projects]));
-  pick("project2", ...(rested ? [bank, recall] : [projects]));
+  pick("project1", projects, ...(resting.size ? [recall, bank] : []));
+  const first = projects.find(x => x.t.id === picked.project1);
+  const other = projects.filter(x => x.t.project !== first?.t.project);
+  pick("project2", other, projects, ...(resting.size ? [bank, recall] : []));
   return picked;
 }
 

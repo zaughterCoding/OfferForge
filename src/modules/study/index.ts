@@ -2,7 +2,7 @@ import { addDays, daysBetween, render, todayStr, idbGet, idbSet, type ActivityEv
 import { confirmDialog, debounce, errText, esc, ICONS, llmOrToast, type ModuleMount } from "../../shell/shell";
 import { startBrowserSpeech, startCompanionAsr, type Recorder } from "../questions/cards";
 import {
-  attempts, CAUSES, daily, evidence, GAP, INITIAL, isProject, keyOf, nextVariant, nextExtra, pool, readiness, snapshot, STATE_LABEL, summarize, trend,
+  attempts, CAUSES, daily, evidence, GAP, INITIAL, isProject, keyOf, nextVariant, nextExtra, pool, projectGroups, noteSection, readiness, snapshot, STATE_LABEL, summarize, trend,
   type Plan, type Slot, type State, type Topic,
 } from "./plan";
 import { explain, gradeAnswer, gradingPoints, makeVariant, suggest } from "./ai";
@@ -34,6 +34,7 @@ export const mountStudy: ModuleMount = (root, ctx) => {
   let plan = blank, loaded = "", stopped = false, revision = 0, status = "";
   let page: Page = "today", back: Page = "today", filter = "", busy = false, days = 14, week = 0;
   let detail = "", practice: Practice | undefined, saving = false, recorder: Recorder | undefined;
+  const drafts = new Map<string, { scores: Map<string, number>; minutes: string }>();
   let mockScores = new Map<string, number>(), mockMinutes = "";
   let today = todayStr(), refreshed = Date.now();
 
@@ -45,6 +46,26 @@ export const mountStudy: ModuleMount = (root, ctx) => {
   const tasks = () => daily(topics(), all(), today, busy);
   const projects = () => plan.topics.filter(isProject);
   const notes = () => plan.topics.filter(t => t.path);
+  let selected = "", track = "", subject = "";
+  const groupsOfProjects = () => projectGroups(projects(), plan.name);
+  const currentProject = () => {
+    const groups = groupsOfProjects();
+    return groups.find(g => g.name === selected) || groups[0] || { name: plan.name, rows: [] };
+  };
+  const projectNav = () => `<div class="sf-switch" role="group" aria-label="切换项目">${groupsOfProjects().map(({name, rows}, index) => {
+    const active = name === currentProject().name;
+    return btn("project:" + index, `<b>${esc(name)}</b><span>${rows.length} 个分支</span>`, active ? "sel" : "", `aria-pressed="${active}"`);
+  }).join("")}</div>`;
+  const trackOf = (t: Topic) => t.track || "后端";
+  const trackRows = () => notes().filter(t => !track || trackOf(t) === track);
+  function basicNav() {
+    const rows = notes(), tracks = [...new Set(rows.map(trackOf))];
+    const options = [...new Set(trackRows().map(t => t.group))];
+    return `<div class="sf-catalog"><div class="sf-filter" role="group" aria-label="八股方向">${["", ...tracks].map(k =>
+      btn("track:" + k, esc(k || "全部") + " " + rows.filter(t => !k || trackOf(t) === k).length, track === k ? "sel" : "", `aria-pressed="${track === k}"`)).join("")}</div>
+      <select id="sf-subject" aria-label="按主题筛选"><option value="">全部主题</option>${options.map(g =>
+        `<option value="${esc(g)}" ${g === subject ? "selected" : ""}>${esc(g)} · ${trackRows().filter(t => t.group === g).length}</option>`).join("")}</select></div>`;
+  }
   const bank = () => new Map(state.reviewLib.questions.map(q => [keyOf(q), q]));
   const question = (t: Topic) => t.card || (isProject(t) ? bank().get(t.id) : undefined);
   const doneToday = (t: Topic) => log().find(e => e.id === t.id && e.date === today && !e.study!.skipped);
@@ -74,6 +95,8 @@ export const mountStudy: ModuleMount = (root, ctx) => {
     }
     if (stopped || rev !== revision || key !== scoped()) return;
     plan = next || blank;
+    if (track && !notes().some(t => trackOf(t) === track)) track = "";
+    if (subject && !trackRows().some(t => t.group === subject)) subject = "";
     loaded = key;
     status = message;
     try { busy = localStorage.getItem(`${key}.busy`) === today; } catch { busy = false; }
@@ -102,7 +125,7 @@ export const mountStudy: ModuleMount = (root, ctx) => {
   function reason(s: Slot): string {
     const t = s.topic;
     if (!t) return "只写一句，下次据此判断";
-    const a = info(t), where = t.group;
+    const a = info(t), where = t.project && !t.group.startsWith(t.project) ? t.project + " · " + t.group : t.group;
     if (s.done) return where;
     if (a.fails > 1) return `${where} · 连续 ${a.fails} 次没过，先看讲解`;
     if (a.variant) return `${where} · 该做变体复测了`;
@@ -150,12 +173,15 @@ export const mountStudy: ModuleMount = (root, ctx) => {
           `<span style="--tone:var(--${s.label})" class="sf-tag ${s.done ? "done" : ""}">${s.done ? s.done.study!.skipped ? "跳过" : "完成" : s.label}</span>
            <span class="sf-copy"><b>${esc(taskName(s))}</b><em>${esc(reason(s))}</em></span><span class="sf-min">${s.minutes} 分</span>`, "sf-row" + (s.done ? " finished" : ""))).join("")}</div></section>
     </div><aside>
-      ${p.total ? `<section class="sf-box"><div class="sf-flex"><h2>${esc(plan.name)}</h2>${btn("page:mastery", "详情", "link")}</div>
-        <div class="sf-stats two">${stat(`${p.verified}/${p.p0}`, "P0 已验证")}${stat(`${p.tested}/${p.total}`, "正式测过")}</div>${tiles(projects())}${legend()}</section>
+      ${p.total || b.total ? `${groupsOfProjects().map(({name, rows}, index) => {
+        const summary = summarize(rows, all(), today);
+        return `<section class="sf-box"><div class="sf-flex"><h2>${esc(name)}</h2>${btn("overview:" + index, "掌握度", "link")}</div>
+          <div class="sf-stats two">${stat(`${summary.verified}/${summary.p0}`, "P0 已验证")}${stat(`${summary.tested}/${summary.total}`, "正式测过")}</div>${tiles(rows)}</section>`;
+      }).join("")}${p.total ? legend() : ""}
       <section class="sf-box"><div class="sf-flex"><h2>八股</h2>${btn("page:basic", "全部", "link")}</div>
         <div class="sf-stats two">${stat(`${b.tested}/${b.total}`, "学过")}${stat(b.weak, "待补强")}</div>${bar(notes())}
-        ${[...new Set(notes().map(t => t.group))].map(g => {
-          const rows = notes().filter(t => t.group === g), n = rows.filter(t => info(t).last).length;
+        ${[...new Set(notes().map(trackOf))].map(g => {
+          const rows = notes().filter(t => trackOf(t) === g), n = rows.filter(t => info(t).last).length;
           return `<div class="sf-progress"><span>${esc(g)}</span><progress max="${rows.length}" value="${n}"></progress>${n}/${rows.length}</div>`;
         }).join("")}</section>`
         : `<section class="sf-box"><h2>还没有学习地图</h2><p>在知识库里放一份 meta/study-plan.json，就能按知识分支跟踪掌握度。没有它也能从题库限量选题。</p></section>`}
@@ -166,13 +192,13 @@ export const mountStudy: ModuleMount = (root, ctx) => {
   /* ───────── 地图 / 八股 ───────── */
 
   function mapPage(): string {
-    const ts = page === "project" ? projects() : notes();
+    const ts = page === "project" ? currentProject().rows : trackRows().filter(t => !subject || t.group === subject);
     const groups = [...new Set(ts.map(t => t.group))];
     const s = summarize(ts, all(), today);
-    if (!ts.length) return head(page === "project" ? "项目地图" : "后端八股") + connect() + `<section class="sf-box"><p>知识库里还没有对应的分支。</p></section>`;
+    if (!ts.length) return head(page === "project" ? "项目地图" : "八股") + connect() + `<section class="sf-box"><p>知识库里还没有对应的分支。</p></section>`;
     const show = (t: Topic) => !filter || info(t).state === filter;
-    return `${head(page === "project" ? plan.name + " 项目地图" : "后端八股")}
-      <section class="sf-box sf-overview"><div class="sf-stats">${stat(`${s.tested}/${s.total}`, page === "project" ? "正式测过" : "学过")}${stat(s.verified, "P0 已验证")}${stat(s.weak, "待补强")}${stat(groups.length, "主题")}</div>${page === "project" ? tiles(ts) : bar(ts)}
+    return `${head(page === "project" ? "项目地图" : "八股")}${page === "project" ? projectNav() : basicNav()}
+      <section class="sf-box sf-overview"><div class="sf-stats">${stat(`${s.tested}/${s.total}`, page === "project" ? "正式测过" : "学过")}${stat(`${s.verified}/${s.p0}`, "P0 已验证")}${stat(s.weak, "待补强")}${stat(groups.length, "主题")}</div>${page === "project" ? tiles(ts) : bar(ts)}
         <div class="sf-filter">${btn("filter:", "全部 " + ts.length, filter ? "" : "sel")}${STATES.map(k => {
           const n = ts.filter(t => info(t).state === k).length;
           return n || filter === k ? btn("filter:" + k, `${dot(k)}${STATE_LABEL[k]} ${n}`, filter === k ? "sel" : "") : "";
@@ -180,7 +206,7 @@ export const mountStudy: ModuleMount = (root, ctx) => {
       <div class="sf-atlas">${groups.map(g => {
         const mine = ts.filter(t => t.group === g), rows = mine.filter(show);
         const done = mine.filter(t => info(t).last).length;
-        return rows.length ? `<section class="sf-box"><div class="sf-flex"><h2>${esc(g)}</h2><span>${done}/${mine.length}</span></div>
+        return rows.length ? `<section class="sf-box"><div class="sf-flex"><h2>${esc(page === "project" && g.startsWith(currentProject().name + " · ") ? g.slice(currentProject().name.length + 3) : g)}</h2><span>${done}/${mine.length}</span></div>
           ${rows.map(t => { const a = info(t); return btn("topic:" + t.id, `${dot(a.state)}<span class="sf-copy"><b>${esc(t.title)}</b><em>${esc(t.rank)} · ${esc(t.id)} · ${STATE_LABEL[a.state]}</em></span>`, "sf-branch"); }).join("")}</section>` : "";
       }).join("") || `<section class="sf-box"><p>没有处于这个状态的分支。</p></section>`}</div>`;
   }
@@ -206,26 +232,26 @@ export const mountStudy: ModuleMount = (root, ctx) => {
   /* ───────── 掌握度 ───────── */
 
   function masteryPage(): string {
-    const ts = projects();
+    const ts = currentProject().rows;
     if (!ts.length) return head("掌握度") + connect() + `<section class="sf-box"><p>配置学习地图后才能统计掌握度。</p></section>`;
-    const s = summarize(ts, all(), today), b = summarize(notes(), all(), today), ready = readiness(ts, all(), today);
+    const s = summarize(ts, all(), today), ready = readiness(ts, all(), today);
     const rate = (n: number, total: number) => total ? Math.round(100 * n / total) + "%" : "待测";
-    const recalls = s.recalls + b.recalls, lost = s.lost + b.lost, transfers = s.transfers + b.transfers, passed = s.passed + b.passed;
-    return `${head(plan.name + " 掌握度", btn("page:mock", "录入模拟面试", "btn"))}
+    const { recalls, lost, transfers, passed } = s;
+    return `${head("掌握度", btn("page:mock", "录入模拟面试", "btn"))}${projectNav()}
       <section class="sf-box"><div class="sf-stats">
-        ${stat(`${s.verified}/${s.p0}`, "P0 已验证", "核心指标")}${stat(rate(s.tested + b.tested, s.total + b.total), "知识覆盖率", `项目 ${s.tested}/${s.total}，八股 ${b.tested}/${b.total}`)}
+        ${stat(`${s.verified}/${s.p0}`, "P0 已验证", "核心指标")}${stat(rate(s.tested, s.total), "项目覆盖率", `正式测过 ${s.tested}/${s.total}`)}
         ${stat(rate(lost, recalls), "7 天遗忘率", recalls ? `${lost}/${recalls} 次复测` : "满 7 天才有样本")}${stat(rate(passed, transfers), "迁移成功率", transfers ? `${passed}/${transfers} 次变体` : "满 7 天才有样本")}
       </div>${bar(ts)}${legend()}${s.diagnosed || s.weak ? `<p class="sf-note">口试初诊只用来排先后，不计入「正式测过」和「已验证」。</p>` : ""}</section>
       <div class="sf-grid even"><section class="sf-box"><div class="sf-flex"><h2>项目分支趋势</h2><div class="sf-seg">${[7, 14, 30].map(n => btn("days:" + n, `${n} 天`, days === n ? "sel" : "")).join("")}</div></div>
         ${trendChart(trend(ts, all(), today, days), ts.length)}</section>
-      <section class="sf-box"><h2>${ready.ready ? "可以降频了" : "什么时候可以少练这个项目"}</h2><p>${ready.ready ? "三项都达到了，计划已自动改成每周抽查一次项目，时间让给八股。" : "三项都达到后，项目自动降到每周抽查一次。"}</p>
+      <section class="sf-box"><h2>${ready.ready ? "可以降频了" : "什么时候可以少练这个项目"}</h2><p>${ready.ready ? "本项目已降为每周抽查，另一项目独立安排。" : "三项都达到后，项目自动降到每周抽查一次。"}</p>
         <ul class="sf-checks">${ready.checks.map(c => `<li class="${c.ok ? "ok" : ""}"><span>${c.label}</span><b>${c.value}${c.ok ? " 达到" : ""}</b></li>`).join("")}</ul></section></div>`;
   }
   function mockPage(): string {
     return `<section class="sf-box sf-practice"><div class="sf-flex">${btn("page:mastery", "← 返回", "link")}<span>抵扣今天的项目练习</span></div>
-      <h1>录入模拟面试</h1><p>只给问到的分支打分。被提示才答出的记 1 分。</p>
+      <h1>${esc(currentProject().name)} · 录入模拟面试</h1><p>只给问到的分支打分。被提示才答出的记 1 分。</p>
       <label class="sf-field">总时长（分钟）<input id="sf-mock-min" type="number" inputmode="numeric" min="0" max="180" value="${esc(mockMinutes)}"></label>
-      ${projects().map(t => `<div class="sf-mock"><span class="sf-copy"><b>${esc(t.title)}</b><em>${esc(t.group)} · ${esc(t.id)}</em></span>
+      ${currentProject().rows.map(t => `<div class="sf-mock"><span class="sf-copy"><b>${esc(t.title)}</b><em>${esc(t.group)} · ${esc(t.id)}</em></span>
         ${doneToday(t) ? `<em>今天已记录</em>` : `<div class="sf-seg">${[0, 1, 2, 3].map(v => btn(`mock:${t.id}:${v}`, String(v), mockScores.get(t.id) === v ? "sel" : "", `aria-label="${v} 分，${GRADES[v]}"`)).join("")}</div>`}</div>`).join("")}
       <div class="sf-sticky">${btn("mock-save", `保存 ${mockScores.size} 个分支`, "btn primary", mockScores.size ? "" : "disabled")}</div></section>`;
   }
@@ -243,18 +269,22 @@ export const mountStudy: ModuleMount = (root, ctx) => {
     const end = addDays(today, -7 * week), start = addDays(end, -6);
     const list = log().filter(e => e.date >= start && e.date <= end), real = attempts(list);
     const names = new Map(topics().map(t => [t.id, t]));
-    const ts = projects(), now = summarize(ts, all(), end), before = summarize(ts, all(), addDays(start, -1));
+
     const retests = real.filter(e => e.study!.variant), passed = retests.filter(e => e.study!.score === 3 && !e.study!.error && !e.study!.hinted);
     const reviews = state.reviewLib.questions.flatMap(q => q.reviews.map(r => r.date));
     const causes = CAUSES.map(c => [c, real.filter(e => e.study!.cause === c).length] as const).filter(c => c[1]).sort((a, b) => b[1] - a[1]);
     const bars = Array.from({ length: 7 }, (_, i) => { const date = addDays(start, i); return { date, minutes: minutesOf(list.filter(e => e.date === date)), cards: reviews.filter(d => d === date).length }; });
-    const old = bars.reduce((n, d) => n + d.cards, 0), active = bars.filter(d => d.minutes).length, gain = now.verified - before.verified;
+    const old = bars.reduce((n, d) => n + d.cards, 0), active = bars.filter(d => d.minutes).length;
     return `${head("周报", `<div class="sf-seg">${btn("week:1", "‹", "", 'aria-label="前一周"')}<span>${start.slice(5).replace("-", ".")} – ${end.slice(5).replace("-", ".")}</span>${btn("week:-1", "›", "", `aria-label="后一周" ${week ? "" : "disabled"}`)}</div>`)}
       <section class="sf-box"><div class="sf-stats">
         ${stat(minutesOf(list), "学习分钟", `${active} 天有练习`)}${stat(new Set(real.filter(e => e.study!.slot === "new").map(e => e.id)).size, "新学分支")}
         ${stat(new Set(real.flatMap(e => names.get(e.id!)?.group ?? [])).size, "触达主题")}${stat(retests.length ? `${passed.length}/${retests.length}` : "待测", "变体通过")}</div>
         ${active ? weekBars(bars, 45) : `<p>${week ? "这一周" : "最近 7 天"}还没有练习。做完第一项后，这里会显示每天的分钟数。</p>`}${old ? `<p class="sf-note">同期原卡片复习 ${old} 条，不计入上面的分钟数。</p>` : ""}</section>
-      <div class="sf-grid even"><section class="sf-box"><h2>掌握度变化</h2><div class="sf-stats two">${stat(`${now.verified}/${now.p0}`, "P0 已验证", `比上周 ${gain > 0 ? "+" : ""}${gain}`)}${stat(`${now.tested}/${now.total}`, "正式测过", `比上周 +${now.tested - before.tested}`)}</div></section>
+      <div class="sf-grid even"><section class="sf-box"><h2>掌握度变化</h2>${groupsOfProjects().map(({ name, rows }) => {
+        const now = summarize(rows, all(), end), before = summarize(rows, all(), addDays(start, -1));
+        const gain = now.verified - before.verified;
+        return `<h3>${esc(name)}</h3><div class="sf-stats two">${stat(`${now.verified}/${now.p0}`, "P0 已验证", `比上周 ${gain > 0 ? "+" : ""}${gain}`)}${stat(`${now.tested}/${now.total}`, "正式测过", `比上周 +${now.tested - before.tested}`)}</div>`;
+      }).join("")}</section>
       <section class="sf-box"><h2>错在哪里</h2>${causes.map(([c, n]) => `<div class="sf-cause"><span>${c}</span><i style="width:${60 * n / causes[0][1]}%"></i><b>${n}</b></div>`).join("") || "<p>这周还没有标记错因。</p>"}</section></div>
       <section class="sf-box"><h2>练习记录</h2>${list.slice().reverse().map(logRow).join("") || "<p>这周还没有练习记录。</p>"}</section>`;
   }
@@ -273,8 +303,11 @@ export const mountStudy: ModuleMount = (root, ctx) => {
   async function source(t: Topic): Promise<{ text: string; html: string }> {
     if (t.path) {
       const doc = await ctx.openLibraryFile(t.path);
-      const text = doc?.text.split(/^### /m).find(s => s.startsWith(t.id + " "))?.split(/^## /m)[0] ?? "";
-      return { text, html: text ? render(text) : "<p>笔记里没有找到这一节，请在题库检查编号。</p>" };
+      const text = noteSection(doc?.text || "", t.id);
+      const related = (t.prior || []).map(q =>
+        `<details><summary>关联面经 · ${esc(q.title)}</summary>${render(q.answer || q.points.join("\n\n"))}</details>`).join("");
+      const body = text ? render(text) : "<p>笔记里没有找到这一节，请在题库检查编号。</p>";
+      return { text, html: body + related };
     }
     const map = bank(), q = question(t);
     const text = q ? q.points.map(p => "- " + p).join("\n") + "\n\n" + q.answer : "";
@@ -409,7 +442,7 @@ export const mountStudy: ModuleMount = (root, ctx) => {
     saving = true;
     try {
       const at = new Date().toISOString(), seconds = Math.round(Math.max(0, Math.min(180, Number(mockMinutes) || 0)) * 60 / mockScores.size);
-      const byId = new Map(projects().map(t => [t.id, t]));
+      const byId = new Map(currentProject().rows.map(t => [t.id, t]));
       await record([...mockScores].map(([id, score]) => ({ type: "study" as const, id, date: today, at, title: byId.get(id)!.title,
         study: { score, variant: info(byId.get(id)!).variant, error: false, note: "", seconds, slot: "mock" } })));
       mockScores = new Map(); mockMinutes = "";
@@ -437,7 +470,20 @@ export const mountStudy: ModuleMount = (root, ctx) => {
     if (!el || saving) return;
     const [act, ...rest] = el.dataset.action!.split(":"), val = rest.join(":");
     const p = practice;
-    if (act === "page") { filter = ""; week = 0; go(val as Page); }
+    if (act === "page") {
+      if (val === "basic") track = subject = "";
+      filter = ""; week = 0; go(val as Page);
+    }
+    else if (act === "project" || act === "overview") {
+      drafts.set(currentProject().name, { scores: mockScores, minutes: mockMinutes });
+      selected = groupsOfProjects()[Number(val)]?.name || "";
+      const draft = drafts.get(currentProject().name);
+      mockScores = draft?.scores ?? new Map();
+      mockMinutes = draft?.minutes ?? "";
+      filter = "";
+      go(act === "overview" ? "mastery" : page);
+    }
+    else if (act === "track") { track = val; subject = filter = ""; draw(); }
     else if (act === "mode") { busy = val === "busy"; try { localStorage.setItem(`${scoped()}.busy`, busy ? today : ""); } catch { /* 隐私模式 */ } draw(); }
     else if (act === "filter") { filter = val; draw(); }
     else if (act === "days") { days = Number(val); draw(); }
@@ -480,6 +526,7 @@ export const mountStudy: ModuleMount = (root, ctx) => {
   };
   root.oninput = e => {
     const el = e.target as HTMLInputElement;
+    if (el.id === "sf-subject") { subject = el.value; filter = ""; draw(); return; }
     if (el.id === "sf-mock-min") mockMinutes = el.value;
     else if (!practice) return;
     else if (el.id === "sf-answer") practice.answer = el.value;
@@ -511,7 +558,7 @@ export const mountStudy: ModuleMount = (root, ctx) => {
   document.addEventListener("visibilitychange", visible);
   const redraw = debounce(() => { if (!practice && page !== "mock") draw(); }, 50);
   const unsubscribe = ctx.subscribe(reason => {
-    if (loaded && loaded !== scoped()) { loaded = ""; plan = blank; page = "today"; if (practice) leave(); else draw(); }
+    if (loaded && loaded !== scoped()) { loaded = ""; plan = blank; selected = track = subject = filter = ""; drafts.clear(); mockScores.clear(); mockMinutes = ""; page = "today"; if (practice) leave(); else draw(); }
     if (reason === "all" && !state.loading) void load();
     else if (["activity", "library"].includes(reason)) redraw();
   });
