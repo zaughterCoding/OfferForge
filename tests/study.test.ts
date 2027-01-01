@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { gradingPoints } from "../src/modules/study/ai";
+import { noteAnswers, splitPrompt, studyPrompt } from "../src/modules/study/plan";
 import {
-  daily, nextExtra, evidence, nextVariant, readiness, snapshot, summarize, trend, INITIAL, isProject, projectGroups, noteSection, type Slot, type Topic,
+  daily, nextExtra, evidence, nextVariant, readiness, snapshot, summarize, trend, INITIAL, isProject, projectGroups, noteSection, pool, type Slot, type Topic,
 } from "../src/modules/study/plan";
-import { addDays, mergeActivityData, type ActivityEvent, type StudyResult } from "../src/core";
+import { addDays, mergeActivityData, parseKnowledge, type ActivityEvent, type StudyResult } from "../src/core";
 
 const topic = (id: string, path?: string, links: string[] = [], extra: Partial<Topic> = {}): Topic =>
   ({ id, title: id, group: id, links, path, rank: "P0", ...extra });
@@ -13,6 +15,73 @@ const ids = (slots: Slot[]) => slots.map(s => `${s.slot}:${s.topic?.id ?? ""}`);
 const day = "2026-01-08";
 const bank = [topic("new", "a"), topic("one", "b", ["same"]), topic("two", "c"), topic("duplicate", undefined, ["same"]), topic("p"), topic("q")];
 const previous = [sample("one", "2026-01-01"), sample("two", "2026-01-01")];
+
+describe("八股练习页", () => {
+  it("保留主答和逐条追问，只显示整理后的答案", () => {
+    const raw = [
+      "### A 事务", "**题目：**", "> 原题", "#### 我的原话", "旧回答", "#### 纠错要点", "旧评价",
+      "#### 口述版（整理后）", "**30 秒版：** 简答", "**展开版：** 完整答案", "#### 延伸（我的补充）", "旧记录",
+      "#### 追问", "##### 追问 1：异常", "> 怎样回滚？", "**我的原话：**", "旧答", "**纠错：** 旧点评",
+      "**口述版：**", "> 抛出异常", "##### 追问 2：传播", "> 如何隔离？", "**口述版：**", "> 独立事务",
+      "**我的原话：**", "旧内容", "#### 复习记录", "复习日期", "### B 下一题", "#### 口述版", "无关答案",
+    ].join("\r\n");
+    const result = noteAnswers(noteSection(raw, "A"));
+    for (const phrase of ["简答", "完整答案", "怎样回滚", "抛出异常", "如何隔离", "独立事务"]) expect(result).toContain(phrase);
+    expect(result).not.toMatch(/原题|旧|原话|纠错|无关答案|复习日期/);
+    expect(noteSection(raw, "A")).toContain("旧回答");
+  });
+  it("清理段内复述，保留有效技术内容和简短笔记", () => {
+    const result = noteAnswers("A 协议\n### 口述版\n宿主传入用户原话。\n闭卷复述（周一）：\n旧文\n纠错：旧评\n### 追问\nQ1：谁校验？\n原话（昨天）：旧答\n纠错：旧评\n口述版：服务端\n**本题掌握度**：旧分");
+    expect(result).toContain("宿主传入用户原话");
+    expect(result).toContain("谁校验");
+    expect(result).toContain("服务端");
+    expect(result).not.toMatch(/旧|复述|掌握度/);
+    const brief = noteAnswers("A 索引\n**原笔记自测题**\n旧问题\n**口述要点** 代价\n**迁移练习** 全表扫描？\n**参考答案** 比较回表次数");
+    expect(brief).not.toContain("旧问题");
+    expect(brief).toContain("代价");
+    expect(brief).toContain("比较回表次数");
+  });
+});
+
+describe("full questions and transfer cases", () => {
+  const q = parseKnowledge("##### 项目-A 原题\n- 得分点（2）：条件一｜条件二").questions[0];
+  const t = topic("A", undefined, [], {mainQuestion:"完整场景与机制？", mainChecks:["检查边界"],
+    variant:"扩容后呢？", variantAnswer:"总量不变", variants:["故障后呢？"]});
+  it("keeps the whole prompt and scores the original reasoning before the case", () => {
+    const prompt = studyPrompt(t, q, nextVariant(t, []));
+    expect(splitPrompt(prompt)).toEqual({main:t.mainQuestion, scenario:t.variant});
+    expect(gradingPoints(t, q, false)).toEqual(["条件一","条件二","检查边界"]);
+    expect(gradingPoints(t, q, true, prompt)).toEqual(["条件一","条件二","检查边界","情境追问：总量不变"]);
+    expect(nextVariant(t, [sample(t.id,day,3,{prompt,variant:true})])).toBe("故障后呢？");
+    expect(nextVariant(t, [sample(t.id,day,3,{prompt:t.variant,variant:true})])).toBe("故障后呢？");
+  });
+  it("does not use the original case key for an AI replacement, notes or old cards", () => {
+    const prompt = studyPrompt(t,q,"换个条件？");
+    expect(splitPrompt(prompt).main).toBe(t.mainQuestion);
+    expect(gradingPoints(t,q,true,prompt).join(" ")).not.toContain("总量不变");
+    expect(splitPrompt(studyPrompt(topic("笔记","x"),undefined,"推演")).main).toBe("笔记");
+    expect(studyPrompt(topic("A"),q)).toBe(q.title);
+  });
+});
+
+describe("project review history", () => {
+  const qs = parseKnowledge("##### 项目-A 主问题\n- 状态：✅\n- 复习：2026-01-01 4/4 全中\n##### 项目-B 追问\n- 状态：✅").questions;
+  const [a, b] = pool({name:"project", topics:[topic("A"), topic("B")]}, qs);
+  it("uses dated scores for spaced practice without inventing a verified result", () => {
+    expect(evidence(a, [], "2025-12-31").state).toBe("untested");
+    expect(evidence(a, [], "2026-01-07").variant).toBe(false);
+    expect(evidence(a, [], day)).toMatchObject({ state: "pending", variant: true, history: [] });
+    expect(evidence(a, [sample("A", day, 3, {variant:true})], day).verified).toBe(true);
+    expect(evidence(a, [sample("A", day, 1)], day).state).toBe("weak");
+    expect(evidence(b, [], day)).toMatchObject({state:"diagnosed", initial:null});
+    expect(summarize([a,b], [], day).tested).toBe(1);
+  });
+  it("keeps the most recent incomplete review weak and respects later practice", () => {
+    const t = topic("A", undefined, [], {legacy:{status:"✅", reviews:[...qs[0].reviews, {date:"2026-01-03",score:2,total:4,note:""}]}});
+    expect(evidence(t, [], day).state).toBe("weak");
+    expect(evidence(t, [sample("A", day)], day).state).toBe("pending");
+  });
+});
 
 describe("daily budgets", () => {
   it("reserves new material, suppresses overlapping skills and caps time", () => {

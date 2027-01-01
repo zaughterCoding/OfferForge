@@ -1,6 +1,8 @@
 import { addDays, daysBetween, schedule, isCardable, type ActivityEvent, type Question } from "../../core";
 
 export interface Topic {
+  mainQuestion?: string; mainChecks?: string[]; variantAnswer?: string;
+  legacy?: Pick<Question, "reviews" | "status">;
   id: string; group: string; title: string; links: string[]; rank: string;
   project?: string; track?: string; path?: string; follow?: string[]; merged?: string[]; initial?: number | null; variant?: string; variants?: string[];
   card?: Question; prior?: Question[];
@@ -30,6 +32,36 @@ export function noteSection(text: string, id: string) {
   return lines.slice(start, end).join("\n").replace(/^#+\s+/, "").trim();
 }
 
+// 复习页只取答案。原始 Markdown 和题库编辑页仍保留首答、历次复述与点评。
+export function noteAnswers(section: string) {
+  const answers: string[] = [], follow: string[] = [];
+  const history = /^(?:\*\*)?(?:我的原话|原话[（：:]|追问原话|纠错|纠正要点|追问点评|追问后更新|本题掌握度|闭卷复述|复习记录|简历建议|回看 .*为什么判断错|（待回答）|---$)/m;
+  const clean = (s: string) => s.split(history, 1)[0].trim();
+  const oral = /^(?:\*\*)?(?:口述版|参考答案|标准答案)[：:](?:\*\*)?[ \t]*/m;
+  for (const part of section.replace(/\r/g, "").split(/(?=^#{2,6} +)/m)) {
+    const heading = part.match(/^#{2,6} +([^\n]+)/)?.[1].trim();
+    const body = part.slice(part.indexOf("\n") + 1).trim();
+    if (!heading) {
+      const start = body.search(/^\*\*(?:口述要点|口述版|展开版|标准答案|要点)[：:]?\*\*/m);
+      if (start >= 0) {
+        const [answer, exercise] = body.slice(start).split(/^\*\*迁移练习\*\*/m);
+        answers.push(clean(answer));
+        if (exercise) follow.push("**迁移练习** " + clean(exercise));
+      }
+    } else if (/^追问/.test(heading)) {
+      if (!body || /^(本题追问略过|（.*不再追问)/.test(body)) continue;
+      const [before, answer] = body.split(oral, 2);
+      const question = clean(before);
+      if (question) follow.push("**" + heading + "**\n\n" + question +
+        (answer ? "\n\n**口述版**\n\n" + clean(answer) : ""));
+    } else if (/^(口述版|展开版|标准答案|参考答案|口述要点|要点|第.+问(?:讲解|路径)|讲解)/.test(heading)) {
+      const content = clean(body);
+      if (content && content !== "见口述版。") answers.push("**" + heading + "**\n\n" + content);
+    }
+  }
+  return [...answers, ...follow].join("\n\n");
+}
+
 export const keyOf = (q: Question) => (q.sourceId || q.id).replace(/^(项目|真题)-/, "");
 
 export const CAUSES = ["概念记混", "因果断链", "边界遗漏", "细节遗忘", "表达不清"];
@@ -52,8 +84,21 @@ export function evidence(t: Topic, events: readonly ActivityEvent[], today: stri
   const history = attempts(events).filter(e => e.id === t.id && e.date <= today).sort((a, b) => a.date.localeCompare(b.date));
   const adjusted = events.filter(e => e.type === "study" && e.id === INITIAL + t.id && e.study && !e.study.undone && e.date <= today)
     .sort((a, b) => a.date.localeCompare(b.date) || a.at.localeCompare(b.at)).at(-1);
+  // 仅使用同编号主问题的历史成绩。新版首次作答之后，旧题库不再覆盖该分支。
+  const legacy = (t.legacy?.reviews ?? []).filter(r => r.date && r.date <= today &&
+    (!history.length || r.date < history[0].date) && r.total != null && r.total > 0 &&
+    r.score != null && r.score >= 0 && r.score <= r.total).sort((a, b) => a.date.localeCompare(b.date));
+  const prior = legacy.at(-1);
+  const status = t.legacy?.status;
   const initial = adjusted ? adjusted.study!.score : t.initial ?? null;
+  const statusOnly = !t.legacy?.reviews.length && (status === "✅" || status === "🟡" || status === "❌");
+  const diagnosed = initial !== null || statusOnly;
   let base = "", verified = false, passes = 0, fails = 0, previous = "";
+  if (prior) {
+    previous = prior.date;
+    if (prior.score === prior.total) base = prior.date;
+    else fails = 1;
+  }
   // recalls：独立说清之后隔 7 天以上的复测；transfers：其中换了新情境的
   const recalls = { total: 0, lost: 0 }, transfers = { total: 0, passed: 0 };
   for (const e of history) {
@@ -72,14 +117,14 @@ export function evidence(t: Topic, events: readonly ActivityEvent[], today: stri
     if (!base) base = e.date;
     else if (x.variant && spaced) { verified = score === 3; passes = verified ? passes + 1 : 0; }
   }
-  const last = history.at(-1);
-  const weak = last ? fails > 0 : initial !== null && initial <= 1;
-  const state: State = verified ? "verified" : weak ? "weak" : last ? "pending" : initial !== null ? "diagnosed" : "untested";
+  const last = history.at(-1) ?? prior;
+  const weak = last ? fails > 0 : initial !== null ? initial <= 1 : statusOnly && status !== "✅";
+  const state: State = verified ? "verified" : weak ? "weak" : last ? "pending" : diagnosed ? "diagnosed" : "untested";
   // 连错三次以上先放一放，避免一个难点占满每天的名额
   const interval = verified ? [21, 45, 60][Math.min(passes, 3) - 1] : weak ? (fails > 2 ? 3 : 1) : GAP;
   const due = last ? addDays(last.date, interval) : "";
   const variant = !!base && !!last && daysBetween(last.date, today) >= GAP;
-  return { history, initial, base, verified, weak, state, fails, last, due, variant, recalls, transfers };
+  return { history, legacy, initial, base, verified, weak, state, fails, last, due, variant, recalls, transfers };
 }
 
 /* ───────────── 候选池 ───────────── */
@@ -88,7 +133,9 @@ export function pool(plan: Plan, qs: Question[]): Topic[] {
   const covered = new Set(plan.topics.flatMap(t => t.links));
   const cards = qs.filter(q => isCardable(q) && !covered.has(keyOf(q)) &&
     (!plan.topics.length || !/^(项目-|真题-(Agent|RAG|AI系统|大模型|手撕)-)/i.test(q.sourceId || q.id)));
-  const mapped = plan.topics.map(t => t.path ? { ...t, prior: qs.filter(q => t.links.includes(keyOf(q))) } : t);
+  const bank = new Map(qs.filter(q => (q.sourceId || q.id).startsWith("项目-")).map(q => [keyOf(q), q]));
+  const mapped = plan.topics.map(t => t.path ? { ...t, prior: qs.filter(q => t.links.includes(keyOf(q))) }
+    : { ...t, legacy: bank.get(t.id) });
   return [...mapped, ...cards.map(card => ({
     id: "card:" + card.id, group: card.h3 || card.h2 || "面经", title: card.title,
     rank: "扩展", links: [keyOf(card)], card,
@@ -148,7 +195,7 @@ function candidates(topics: readonly Topic[], events: readonly ActivityEvent[], 
     // 紧迫度 = 重要性 + 状态 + 等待时间。等待项一直增长，任何到期分支最终都会轮到
     let urgency = RANK[t.rank] ?? 0;
     if (info.last) urgency += { verified: .5, pending: 1.5, weak: 2 }[info.state as string] ?? 0;
-    else urgency += info.initial === null ? 1.5 : info.weak ? 2.5 : 1;
+    else urgency += info.state === "untested" ? 1.5 : info.weak ? 2.5 : 1;
     urgency += due ? daysBetween(due, today) / 5 : daysBetween(origin, today) / 7;
     if (recentGroups.has(t.group)) urgency -= 1;
     if (t.links.some(k => recentLinks.has(k))) urgency -= 1;
@@ -261,8 +308,23 @@ export function snapshot(topics: readonly Topic[], events: readonly ActivityEven
 /* ───────────── 变体与统计 ───────────── */
 
 /** 下一道没用过的变体；用完返回空，由界面提示换一种问法或让模型出题 */
+const CASE_MARK = "\n情境追问：";
+export function splitPrompt(prompt: string) {
+  const pos = prompt.indexOf(CASE_MARK);
+  return pos < 0 ? { main: prompt, scenario: "" }
+    : { main: prompt.slice(0, pos), scenario: prompt.slice(pos + CASE_MARK.length) };
+}
+
+export function studyPrompt(t: Topic, q: Question | undefined, scenario = "") {
+  const main = t.mainQuestion || q?.title || t.title;
+  return scenario ? main + CASE_MARK + scenario : main;
+}
+
 export function nextVariant(t: Topic, events: readonly ActivityEvent[]): string {
-  const used = new Set(attempts(events).filter(e => e.id === t.id).map(e => e.study!.prompt));
+  const used = new Set(attempts(events).filter(e => e.id === t.id).map(e => {
+    const prompt = e.study!.prompt || "";
+    return splitPrompt(prompt).scenario || prompt; // 兼容旧版只保存追问的记录
+  }));
   return [t.variant, ...t.variants ?? [], ...t.card?.variants ?? []].find(v => v && !used.has(v)) ?? "";
 }
 
@@ -273,7 +335,7 @@ export function summarize(topics: readonly Topic[], events: readonly ActivityEve
   return {
     total: rows.length, p0: p0.length, verified: p0.filter(x => x.verified).length,
     tested: rows.filter(x => x.last).length, untested: rows.filter(x => !x.last).length,
-    weak: rows.filter(x => x.weak).length, diagnosed: rows.filter(x => !x.last && x.initial !== null).length,
+    weak: rows.filter(x => x.weak).length, diagnosed: rows.filter(x => x.state === "diagnosed").length,
     recalls: sum(x => x.recalls.total), lost: sum(x => x.recalls.lost),
     transfers: sum(x => x.transfers.total), passed: sum(x => x.transfers.passed),
   };

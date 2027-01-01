@@ -776,7 +776,7 @@ const ctx: AppContext = {
     const base = state.adapter.getStatus();
     const pending = state.pendingOps.length;
     if (!state.online) return { ...base, state: "offline", label: pending ? `离线 · ${pending} 待同步` : "离线", detail: "网络不可用，复习记录会暂存本机", pendingOps: pending };
-    if (state.syncing || flushing || state.loading) return { ...base, state: "syncing", label: "同步中…", pendingOps: pending };
+    if (state.syncing || flushing || state.loading || base.state === "syncing") return { ...base, state: "syncing", label: "同步中…", pendingOps: pending };
     if (base.state === "error" || (state.loadError && base.mode !== "demo")) {
       return { ...base, state: "error", label: "同步异常", detail: base.lastError || state.loadError, pendingOps: pending };
     }
@@ -875,12 +875,21 @@ async function boot(): Promise<void> {
   await loadAll();
   render();
 
-  // 本地伴侣：定期刷新 Git 同步状态
-  setInterval(() => {
+  // 写入后尽快显示推送结果，空闲时保持低频轮询。
+  let checking = false;
+  const refreshSync = () => {
     const adapter = state.adapter as unknown as { refreshStatus?: () => Promise<unknown> };
-    if (state.adapter.mode === "local" && adapter.refreshStatus && document.visibilityState === "visible") {
-      adapter.refreshStatus().then(() => updateShell(ctx)).catch(() => updateShell(ctx));
+    if (!checking && state.adapter.mode === "local" && adapter.refreshStatus && document.visibilityState === "visible") {
+      checking = true;
+      adapter.refreshStatus().catch(() => undefined).finally(() => { checking = false; updateShell(ctx); });
     }
+  };
+  document.addEventListener("visibilitychange", refreshSync);
+  setInterval(() => {
+    if (["pending", "syncing"].includes(state.adapter.getStatus().state)) refreshSync();
+  }, 5000);
+  setInterval(() => {
+    refreshSync();
     if (state.pendingOps.length && state.online) void flushOps();
   }, 30_000);
 }

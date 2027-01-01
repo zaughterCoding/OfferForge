@@ -140,6 +140,10 @@
 /* 练习 */
 .sf-practice{max-width:780px;margin:8px auto 24px;padding:26px 30px;overflow-wrap:anywhere}
 .sf-practice h1{font-size:var(--fs-xl);margin:4px 0 16px}
+.sf-practice h1:has(+ .sf-scenario){font-size:var(--fs-lg);line-height:1.6}
+.sf .sf-scenario{border-left:3px solid var(--st-todo);padding:4px 14px;margin:0 0 18px}
+.sf .sf-scenario b{color:var(--st-todo);font-size:var(--fs-sm)}
+.sf .sf-scenario p{color:var(--text);font-size:var(--fs-md);margin:4px 0}
 .sf-practice>small{display:block;margin-top:18px}
 .sf-sub{margin:24px 0 6px!important}
 .sf-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:14px}

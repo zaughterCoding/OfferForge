@@ -3,7 +3,7 @@ import { confirmDialog, debounce, errText, esc, ICONS, llmOrToast, type ModuleMo
 import { startBrowserSpeech, startCompanionAsr, type Recorder } from "../questions/cards";
 import {
   attempts, CAUSES, daily, evidence, GAP, INITIAL, isProject, keyOf, nextVariant, nextExtra, pool, projectGroups, noteSection, readiness, snapshot, STATE_LABEL, summarize, trend,
-  type Plan, type Slot, type State, type Topic,
+  noteAnswers, splitPrompt, studyPrompt, type Plan, type Slot, type State, type Topic,
 } from "./plan";
 import { explain, gradeAnswer, gradingPoints, makeVariant, suggest } from "./ai";
 import { trendChart, weekBars } from "./chart";
@@ -44,7 +44,7 @@ export const mountStudy: ModuleMount = (root, ctx) => {
   const topics = () => pool(plan, state.reviewLib.questions);
   const info = (t: Topic) => evidence(t, all(), today);
   const tasks = () => daily(topics(), all(), today, busy);
-  const projects = () => plan.topics.filter(isProject);
+  const projects = () => topics().filter(isProject);
   const notes = () => plan.topics.filter(t => t.path);
   let selected = "", track = "", subject = "";
   const groupsOfProjects = () => projectGroups(projects(), plan.name);
@@ -131,7 +131,7 @@ export const mountStudy: ModuleMount = (root, ctx) => {
     if (a.variant) return `${where} · 该做变体复测了`;
     if (a.weak) return `${where} · ${a.last ? "上次没说清" : "口试初诊薄弱"}`;
     if (s.slot === "new") return `${where} · 还没学过`;
-    return `${where} · ${a.last ? "到期回忆" : t.card ? "旧题抽查" : a.initial === null ? "从未测过" : "初诊待核实"}`;
+    return `${where} · ${a.last ? "到期回忆" : t.card ? "旧题抽查" : a.state === "untested" ? "从未测过" : "初诊待核实"}`;
   }
   const tiles = (ts: Topic[]) => `<div class="sf-tiles">${ts.map(t => {
     const a = info(t), label = esc(t.title + " · " + STATE_LABEL[a.state]);
@@ -176,7 +176,7 @@ export const mountStudy: ModuleMount = (root, ctx) => {
       ${p.total || b.total ? `${groupsOfProjects().map(({name, rows}, index) => {
         const summary = summarize(rows, all(), today);
         return `<section class="sf-box"><div class="sf-flex"><h2>${esc(name)}</h2>${btn("overview:" + index, "掌握度", "link")}</div>
-          <div class="sf-stats two">${stat(`${summary.verified}/${summary.p0}`, "P0 已验证")}${stat(`${summary.tested}/${summary.total}`, "正式测过")}</div>${tiles(rows)}</section>`;
+          <div class="sf-stats two">${stat(`${summary.verified}/${summary.p0}`, "P0 已验证")}${stat(`${summary.tested}/${summary.total}`, "已测（含历史）")}</div>${tiles(rows)}</section>`;
       }).join("")}${p.total ? legend() : ""}
       <section class="sf-box"><div class="sf-flex"><h2>八股</h2>${btn("page:basic", "全部", "link")}</div>
         <div class="sf-stats two">${stat(`${b.tested}/${b.total}`, "学过")}${stat(b.weak, "待补强")}</div>${bar(notes())}
@@ -198,11 +198,13 @@ export const mountStudy: ModuleMount = (root, ctx) => {
     if (!ts.length) return head(page === "project" ? "项目地图" : "八股") + connect() + `<section class="sf-box"><p>知识库里还没有对应的分支。</p></section>`;
     const show = (t: Topic) => !filter || info(t).state === filter;
     return `${head(page === "project" ? "项目地图" : "八股")}${page === "project" ? projectNav() : basicNav()}
-      <section class="sf-box sf-overview"><div class="sf-stats">${stat(`${s.tested}/${s.total}`, page === "project" ? "正式测过" : "学过")}${stat(`${s.verified}/${s.p0}`, "P0 已验证")}${stat(s.weak, "待补强")}${stat(groups.length, "主题")}</div>${page === "project" ? tiles(ts) : bar(ts)}
+      <section class="sf-box sf-overview"><div class="sf-stats">${stat(`${s.tested}/${s.total}`, page === "project" ? "已测（含历史）" : "学过")}${stat(`${s.verified}/${s.p0}`, "P0 已验证")}${stat(s.weak, "待补强")}${stat(groups.length, "主题")}</div>${page === "project" ? tiles(ts) : bar(ts)}
         <div class="sf-filter">${btn("filter:", "全部 " + ts.length, filter ? "" : "sel")}${STATES.map(k => {
           const n = ts.filter(t => info(t).state === k).length;
-          return n || filter === k ? btn("filter:" + k, `${dot(k)}${STATE_LABEL[k]} ${n}`, filter === k ? "sel" : "") : "";
-        }).join("")}</div></section>
+          return btn("filter:" + k, `${dot(k)}${STATE_LABEL[k]} ${n}`, filter === k ? "sel" : "");
+        }).join("")}</div>
+        ${page === "project" ? '<p class="sf-note">已测含旧题库有分数的复习。独立答对后，隔至少 7 天做变体复测，无提示、无关键错误并得 3 分即为已验证。</p>' : ""}
+        ${filter && !ts.some(show) ? `<p class="sf-note">暂无「${STATE_LABEL[filter as State]}」分支。</p>` : ""}</section>
       <div class="sf-atlas">${groups.map(g => {
         const mine = ts.filter(t => t.group === g), rows = mine.filter(show);
         const done = mine.filter(t => info(t).last).length;
@@ -226,7 +228,9 @@ export const mountStudy: ModuleMount = (root, ctx) => {
       <small>${esc(t.group)} · ${esc(t.rank)}${t.card ? "" : " · " + esc(t.id)}</small><h1>${esc(t.title)}</h1><p>${esc(nextStep(t))}</p>
       <div class="sf-actions">${done ? `<p class="sf-note">今天已经练过，记为 ${done.study!.score} 分。想重来就先撤销下面的记录。</p>` : btn("practice:" + t.id, a.variant ? "做变体复测" : "开始闭卷练习", "btn primary")}</div>
       ${t.card ? "" : `<div class="sf-adjust"><span>口试初诊</span><div class="sf-seg">${["0", "1", "2", "3"].map(v => btn("initial:" + v, v, String(a.initial) === v ? "sel" : "", `aria-label="初诊 ${v} 分"`)).join("")}${btn("initial:reset", "恢复", "")}</div><em>只影响抽题先后，不算掌握</em></div>`}
-      <h2 class="sf-sub">练习记录</h2>${a.history.slice().reverse().map(logRow).join("") || "<p>还没有正式练习过。</p>"}</section>`;
+      <h2 class="sf-sub">练习记录</h2>${a.history.slice().reverse().map(logRow).join("")}
+      ${a.legacy.slice().reverse().map(r => `<div class="sf-log"><div><b>旧题库复习</b><em>${esc(r.date)} · 按得分点计分</em></div><span>${r.score}/${r.total}</span></div>`).join("")}
+      ${!a.last ? a.state !== "untested" ? "<p>仅有初诊或旧题库状态，没有可计分的练习记录。</p>" : "<p>尚无练习记录。</p>" : ""}</section>`;
   }
 
   /* ───────── 掌握度 ───────── */
@@ -239,9 +243,9 @@ export const mountStudy: ModuleMount = (root, ctx) => {
     const { recalls, lost, transfers, passed } = s;
     return `${head("掌握度", btn("page:mock", "录入模拟面试", "btn"))}${projectNav()}
       <section class="sf-box"><div class="sf-stats">
-        ${stat(`${s.verified}/${s.p0}`, "P0 已验证", "核心指标")}${stat(rate(s.tested, s.total), "项目覆盖率", `正式测过 ${s.tested}/${s.total}`)}
+        ${stat(`${s.verified}/${s.p0}`, "P0 已验证", "核心指标")}${stat(rate(s.tested, s.total), "项目覆盖率", `已测（含历史） ${s.tested}/${s.total}`)}
         ${stat(rate(lost, recalls), "7 天遗忘率", recalls ? `${lost}/${recalls} 次复测` : "满 7 天才有样本")}${stat(rate(passed, transfers), "迁移成功率", transfers ? `${passed}/${transfers} 次变体` : "满 7 天才有样本")}
-      </div>${bar(ts)}${legend()}${s.diagnosed || s.weak ? `<p class="sf-note">口试初诊只用来排先后，不计入「正式测过」和「已验证」。</p>` : ""}</section>
+      </div>${bar(ts)}${legend()}${s.diagnosed || s.weak ? `<p class="sf-note">口试初诊只用来排先后，不计入「已测（含历史）」和「已验证」。</p>` : ""}</section>
       <div class="sf-grid even"><section class="sf-box"><div class="sf-flex"><h2>项目分支趋势</h2><div class="sf-seg">${[7, 14, 30].map(n => btn("days:" + n, `${n} 天`, days === n ? "sel" : "")).join("")}</div></div>
         ${trendChart(trend(ts, all(), today, days), ts.length)}</section>
       <section class="sf-box"><h2>${ready.ready ? "可以降频了" : "什么时候可以少练这个项目"}</h2><p>${ready.ready ? "本项目已降为每周抽查，另一项目独立安排。" : "三项都达到后，项目自动降到每周抽查一次。"}</p>
@@ -283,7 +287,7 @@ export const mountStudy: ModuleMount = (root, ctx) => {
       <div class="sf-grid even"><section class="sf-box"><h2>掌握度变化</h2>${groupsOfProjects().map(({ name, rows }) => {
         const now = summarize(rows, all(), end), before = summarize(rows, all(), addDays(start, -1));
         const gain = now.verified - before.verified;
-        return `<h3>${esc(name)}</h3><div class="sf-stats two">${stat(`${now.verified}/${now.p0}`, "P0 已验证", `比上周 ${gain > 0 ? "+" : ""}${gain}`)}${stat(`${now.tested}/${now.total}`, "正式测过", `比上周 +${now.tested - before.tested}`)}</div>`;
+        return `<h3>${esc(name)}</h3><div class="sf-stats two">${stat(`${now.verified}/${now.p0}`, "P0 已验证", `比上周 ${gain > 0 ? "+" : ""}${gain}`)}${stat(`${now.tested}/${now.total}`, "已测（含历史）", `比上周 +${now.tested - before.tested}`)}</div>`;
       }).join("")}</section>
       <section class="sf-box"><h2>错在哪里</h2>${causes.map(([c, n]) => `<div class="sf-cause"><span>${c}</span><i style="width:${60 * n / causes[0][1]}%"></i><b>${n}</b></div>`).join("") || "<p>这周还没有标记错因。</p>"}</section></div>
       <section class="sf-box"><h2>练习记录</h2>${list.slice().reverse().map(logRow).join("") || "<p>这周还没有练习记录。</p>"}</section>`;
@@ -294,8 +298,9 @@ export const mountStudy: ModuleMount = (root, ctx) => {
   function open(t: Topic | undefined, slot: string) {
     if (t && doneToday(t)) { detail = t.id; back = page === "topic" ? back : page; go("topic"); return; }
     const variant = !!t && info(t).variant, q = t && question(t);
-    const prompt = !t ? "今天哪个结论你说对了，原因却没说清？"
-      : variant ? nextVariant(t, all()) || `假设现场条件变了：换一个你没练过的故障或反例，重新解释「${brief(t.title)}」。` : q?.title || t.title;
+    const scenario = t && variant ? nextVariant(t, all()) ||
+      "改变主问题中的一个关键前提，构造一个使原结论失效的例子。哪一步会先出问题，如何调整并验证？" : "";
+    const prompt = t ? studyPrompt(t, q, scenario) : "今天哪个结论你说对了，原因却没说清？";
     practice = { topic: t, slot, minutes: tasks().find(s => s.slot === slot)?.minutes ?? 0, start: Date.now(), variant, prompt,
       phase: "ask", hinted: !!t && revealed().includes(t.id), content: "", lesson: "", answer: "", note: "", cause: "", error: false, working: "" };
     draw(); top();
@@ -303,19 +308,19 @@ export const mountStudy: ModuleMount = (root, ctx) => {
   async function source(t: Topic): Promise<{ text: string; html: string }> {
     if (t.path) {
       const doc = await ctx.openLibraryFile(t.path);
-      const text = noteSection(doc?.text || "", t.id);
+      const text = noteAnswers(noteSection(doc?.text || "", t.id));
       const related = (t.prior || []).map(q =>
         `<details><summary>关联面经 · ${esc(q.title)}</summary>${render(q.answer || q.points.join("\n\n"))}</details>`).join("");
-      const body = text ? render(text) : "<p>笔记里没有找到这一节，请在题库检查编号。</p>";
+      const body = text ? render(text) : "<p>这节笔记还没有整理好的答案。</p>";
       return { text, html: body + related };
     }
     const map = bank(), q = question(t);
-    const text = q ? q.points.map(p => "- " + p).join("\n") + "\n\n" + q.answer : "";
+    const text = gradingPoints(t, q, false).map(p => "- " + p).join("\n") + "\n\n" + (q?.answer || "");
     const more = [...t.follow || [], ...t.merged || []].flatMap(id => {
       const item = map.get(id);
       return item ? [`<details><summary>${t.merged?.includes(id) ? "同一推理" : "可能追问"}：${esc(item.title)}</summary>${render(item.answer || item.points.join("\n\n"))}</details>`] : [];
     });
-    return { text, html: `<p><b>验收点</b>：${esc(t.title)}</p>${render(text)}${more.join("")}` };
+    return { text, html: `${t.mainChecks?.length || !t.mainQuestion ? `<p><b>验收点</b>：${esc(t.title)}</p>` : ""}${render(text)}${more.join("")}` };
   }
   async function reveal(hinted: boolean) {
     const p = practice, t = p?.topic;
@@ -345,9 +350,11 @@ export const mountStudy: ModuleMount = (root, ctx) => {
       <div class="sf-actions">${btn("reveal", "答完了，核对", "btn primary", local ? "disabled" : "")}${btn("voice", `${ICONS.mic}<span>${recorder ? "停止录音" : "语音作答"}</span>`, "btn")}
         ${p.variant ? btn("variant", p.working || "换一道陌生变体", "btn", local ? "disabled" : "") : ""}</div>
       <div class="sf-actions quiet">${btn("hint", t?.path && !info(t).last ? "没学过，先看笔记" : "想不出来，看提示", "link")}${btn("skip", "今天跳过", "link")}</div>`;
-    const g = p.grade, advice = g && suggest(g, p.variant), points = t ? gradingPoints(t, question(t), p.variant) : [];
+    const { main, scenario } = splitPrompt(p.prompt);
+    const g = p.grade, advice = g && suggest(g, p.variant), points = t ? gradingPoints(t, question(t), p.variant, p.prompt) : [];
     const review = `${p.answer.trim() ? `<details class="sf-more" open><summary>你的回答</summary><p class="sf-answer">${esc(p.answer)}</p></details>` : ""}
-      <details class="sf-more" open><summary>${t?.path ? "笔记原文" : "得分点与追问"}</summary><div class="md sf-content">${p.content}</div></details>
+      ${scenario ? `<div class="sf-scenario"><b>追问核对</b><p>${esc(points.at(-1)?.replace(/^情境追问：/, ""))}</p><small>主问题和追问都能独立讲清，才记 3 分。</small></div>` : ""}
+      <details class="sf-more" open><summary>${t?.path ? "参考答案与追问" : "主问题得分点与参考答案"}</summary><div class="md sf-content">${p.content}</div></details>
       ${g ? `<div class="sf-grade"><b>AI 建议 ${advice!.score} 分</b><p>${esc(g.summary)}</p><ul>${g.points.map((x, i) => `<li>${{ hit: "说到", miss: "漏了", wrong: "说错" }[x.verdict]}：${esc(points[i])}${x.verdict !== "hit" && x.reason ? `（${esc(x.reason)}）` : ""}</li>`).join("")}</ul></div>`
         : p.answer.trim() ? btn("grade", p.working || "让 AI 判分", "btn", local ? "disabled" : "") : ""}
       <div class="sf-causes"><span>错因（可不选）</span>${CAUSES.map(c => btn("cause:" + c, c, p.cause === c ? "sel" : "")).join("")}</div>
@@ -356,7 +363,8 @@ export const mountStudy: ModuleMount = (root, ctx) => {
       ${p.hinted ? `<p class="sf-note">看过笔记或提示，今天最高记 1 分。明天再闭卷答一次。</p>` : ""}
       <div class="sf-grades">${GRADES.map((v, i) => btn("score:" + i, `<b>${i}</b>${v}`, advice?.score === i ? "sel" : "", p.hinted && i > 1 ? "disabled" : "")).join("")}</div>`;
     return `<section class="sf-box sf-practice"><div class="sf-flex">${btn("leave", "← 退出", "link")}<span id="sf-clock"></span></div>
-      <small>${t ? `${esc(t.group)} · ${p.variant ? "变体复测" : "闭卷"}` : "今日复盘"}</small><h1>${esc(p.prompt)}</h1>
+      <small>${t ? `${esc(t.group)} · ${p.variant ? "变体复测 · 两部分都要回答" : "闭卷"}` : "今日复盘"}</small><h1>${esc(main)}</h1>
+      ${scenario ? `<div class="sf-scenario"><b>情境追问</b><p>${esc(scenario)}</p></div>` : ""}
       ${t && fails > 1 && p.phase === "ask" ? `<div class="sf-lesson"><b>连续 ${fails} 次没过，先别硬背</b><p>看一段短讲解，合上后自己举一个反例。今天记 1 分，明天换个情境再测。</p>${p.lesson ? "" : btn("lesson", p.working || "看短讲解和反例", "btn", local ? "disabled" : "")}</div>` : ""}
       ${p.lesson ? `<div class="md sf-content">${render(p.lesson)}</div>` : ""}
       ${!t ? `${log().filter(e => e.date === today && e.study!.note).map(e => `<p class="sf-note">${esc(e.study!.note)}</p>`).join("")}
@@ -508,8 +516,10 @@ export const mountStudy: ModuleMount = (root, ctx) => {
     else if (act === "variant") void withModel("出题", async (p, t) => {
       const llm = llmOrToast(ctx);
       if (!llm) return;
-      const used = [p.prompt, ...info(t).history.flatMap(e => e.study!.prompt ?? [])];
-      p.prompt = await makeVariant(llm, t, question(t), used);
+      const used = [p.prompt, ...info(t).history.flatMap(e => e.study!.prompt ?? [])]
+        .map(text => splitPrompt(text).scenario || text);
+      const scenario = await makeVariant(llm, t, question(t), used);
+      p.prompt = studyPrompt(t, question(t), scenario);
     });
     else if (act === "lesson") void withModel("讲解", async (p, t) => {
       p.hinted = true;
